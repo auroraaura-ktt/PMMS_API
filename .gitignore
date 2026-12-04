@@ -1,45 +1,52 @@
-# Environment and credentials
+# Local environment and credentials
 .env
 .env.*
 !.env.example
-Users & Admin Passwords.docx
+secrets/
+*firebase-adminsdk*.json
+*.pem
+*.key
+*.jks
+*.keystore
+key.properties
 
-# Python and Django
-__pycache__/
-*.py[cod]
-*$py.class
+# Python local environments, caches, and logs
 .venv/
 venv/
 ENV/
 env/
-*.sqlite3
+__pycache__/
+*.py[cod]
+*$py.class
+*.log
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local databases and generated deployment files
 *.sqlite
+*.sqlite3
 *.db
 media/
 staticfiles/
 coverage/
-*.log
+.vercel/
 
-# Flutter and Android build output
-**/.dart_tool/
-**/build/
-**/.flutter-plugins
-**/.flutter-plugins-dependencies
-**/ephemeral/
-**/Pods/
-**/.symlinks/
-**/android/.gradle/
-**/android/local.properties
-**/android/key.properties
-*.apk
-*.aab
-*.jks
-*.keystore
-
-# Flutter applications are maintained outside this backend repository.
+# Flutter projects and distributable binaries are not part of the API repo
 /flutter/
 /flutter_ui/
+*.apk
+*.aab
 
-# Local deployment metadata and copied Git repositories
-.vercel/
-**/.git.backup/
+# Local exports and duplicate working copies
+*.docx
+/Updated API/
+/test_output*.txt
+/extract_setup.ps1
+/fix_forms*.py
+/New_design.html
+/ui.html
+/base.html
+/reports.html
+/pmms.css
+/.git.backup/

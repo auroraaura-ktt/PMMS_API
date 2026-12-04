@@ -13,6 +13,10 @@ __pycache__/
 staticfiles/
 flutter/
 flutter_ui/
+Updated API/
+*.apk
+*.aab
+*.docx
 New_design.html
 ui.html
 test_output*.txt

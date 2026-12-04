@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from budget.models import SubBalance, ReportEmailLog
 from budget.services.email_service import send_sub_balance_report_email
+from budget.services.push_service import send_push_to_user
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +24,7 @@ def sub_balance_15day_key(sub_balance_id: int) -> str:
 
 def process_sub_balance_schedules(today=None) -> dict:
     today = today or timezone.localdate()
-    result = {"sent": [], "skipped": []}
+    result = {"sent": [], "skipped": [], "failed": []}
     sub_balances = SubBalance.objects.select_related(
         "budget_month", "budget_month__user"
     ).all()
@@ -47,9 +48,16 @@ def process_sub_balance_schedules(today=None) -> dict:
             delivered = False
         if delivered:
             result["sent"].append(sub_balance.id)
+            send_push_to_user(
+                sub_balance.budget_month.user,
+                "Sub Balance report ready",
+                f"{sub_balance.name}: your 15-day report is available.",
+                {"type": "sub_balance_report", "subBalanceId": str(sub_balance.id)},
+            )
         else:
             ReportEmailLog.objects.filter(
                 budget_month_id=sub_balance.budget_month_id, report_type=key
             ).delete()
             result["skipped"].append(sub_balance.id)
+            result["failed"].append(sub_balance.id)
     return result

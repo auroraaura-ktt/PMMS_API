@@ -4,11 +4,11 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from django.db.models import F, Prefetch, Sum
+from django.db.models import Count, F, Sum
 from django.db.models.functions import Abs
 
 from budget.currency import to_mmk
-from budget.models import BudgetMonth, DailyExpense
+from budget.models import BudgetCategory, BudgetMonth, DailyExpense, InputBalance, SubBalance
 from budget.periods import PERIOD_DEFINITIONS, period_date_range, period_end_day
 
 
@@ -37,6 +37,7 @@ class MonthlyReport:
     combined_actual_spent: Decimal
     main_transaction_count: int
     main_transactions: list[dict]
+    income_by_category: list[dict]
     remaining_balance: Decimal
     overall_difference: Decimal
     overall_status: str
@@ -77,17 +78,30 @@ def _build_comparison(
 
 
 def _get_total_actual_spent(
-    budget_month_id: int,
-    category_id: int | None = None,
+    budget_month_id: int | list[int],
+    category_id: int | list[int] | None = None,
     start_date: date | None = None,
     end_date: date | None = None,
     main_only: bool = False,
     sub_balance_id: int | None = None,
 ) -> Decimal:
-    """Aggregate spending for scheduled reports and other report consumers."""
-    qs = DailyExpense.objects.filter(budget_month_id=budget_month_id)
+    """Direct sum of daily expense amounts in the date range (optionally by category).
+
+    Every expense is treated as money spent, so the amount is summed as its
+    magnitude. A negative amount (which is how "extra money" is stored) is
+    therefore counted as an outgoing expense rather than adding money back to
+    the balance. This keeps remaining_balance = total_money - actual_spent
+    correct and non-inflated.
+    """
+    if isinstance(budget_month_id, list):
+        qs = DailyExpense.objects.filter(budget_month_id__in=budget_month_id)
+    else:
+        qs = DailyExpense.objects.filter(budget_month_id=budget_month_id)
     if category_id:
-        qs = qs.filter(category_id=category_id)
+        if isinstance(category_id, list):
+            qs = qs.filter(category_id__in=category_id)
+        else:
+            qs = qs.filter(category_id=category_id)
     if main_only:
         qs = qs.filter(sub_balance__isnull=True)
     elif sub_balance_id is not None:
@@ -101,9 +115,7 @@ def _get_total_actual_spent(
 
 
 def generate_monthly_report(
-    budget_month_id: int,
-    *,
-    include_transactions: bool = True,
+    budget_month_id: int, *, aggregate_same_month: bool = True
 ) -> MonthlyReport:
     """Compare each category budget estimate against actual spending."""
     budget_month = (
@@ -115,109 +127,174 @@ def generate_monthly_report(
     if not budget_month:
         raise ValueError(f"Budget month {budget_month_id} not found")
 
-    categories = list(budget_month.categories.all())
-    main_categories = [cat for cat in categories if cat.sub_balance_id is None]
-    categories_by_period = {
-        cat.period_index: cat for cat in main_categories if cat.period_index is not None
-    }
-    custom_categories = [cat for cat in main_categories if cat.period_index is None]
-
-    main_expenses_query = DailyExpense.objects.filter(
-        budget_month=budget_month,
+    monthly_months = BudgetMonth.objects.filter(
+        user=budget_month.user,
+        year=budget_month.year,
+        month=budget_month.month,
+    )
+    if not aggregate_same_month:
+        monthly_months = monthly_months.filter(pk=budget_month.pk)
+    monthly_month_ids = list(monthly_months.values_list("id", flat=True))
+    categories = list(
+        BudgetCategory.objects.filter(budget_month_id__in=monthly_month_ids)
+        .select_related("sub_balance")
+        .order_by("period_index", "id")
+    )
+    main_expenses = list(
+        DailyExpense.objects.filter(
+            budget_month_id__in=monthly_month_ids,
+            sub_balance__isnull=True,
+        )
+        .select_related("category")
+        .order_by("expense_date", "id")
+    )
+    # Aggregate period spending in one query. The previous implementation ran
+    # a separate aggregate for each period and custom category, which made
+    # dashboard report generation scale poorly as budgets grew.
+    expense_totals: dict[int, Decimal] = {}
+    for row in DailyExpense.objects.filter(
+        budget_month_id__in=monthly_month_ids,
         sub_balance__isnull=True,
-    ).order_by("expense_date", "id")
-    if include_transactions:
-        main_expenses_query = main_expenses_query.select_related("category")
-    else:
-        main_expenses_query = main_expenses_query.only(
-            "category_id", "expense_date", "amount"
+    ).values("category_id").annotate(total=Sum(Abs(F("amount")))):
+        expense_totals[row["category_id"]] = to_mmk(row["total"])
+    direct_actual_spent = _get_total_actual_spent(
+        monthly_month_ids,
+        main_only=True,
+    )
+    income_totals: dict[str, dict] = {}
+    for income in InputBalance.objects.filter(
+        budget_month_id__in=monthly_month_ids
+    ).values("category").annotate(amount=Sum("amount"), entry_count=Count("id")):
+        category_name = income["category"] or "Income"
+        category_total = income_totals.setdefault(
+            category_name,
+            {"category_name": category_name, "amount": Decimal("0"), "entry_count": 0},
         )
-    main_expenses = list(main_expenses_query)
+        category_total["amount"] += income["amount"] or Decimal("0")
+        category_total["entry_count"] += income["entry_count"]
+    income_by_category = sorted(
+        (
+            {
+                **item,
+                "amount": to_mmk(item["amount"]),
+            }
+            for item in income_totals.values()
+        ),
+        key=lambda item: item["category_name"].casefold(),
+    )
 
-    # Main expenses are already loaded for the report payload. Reuse them for
-    # category and period totals instead of issuing aggregate queries per item.
-    direct_actual_spent_total = Decimal("0")
-    main_actual_by_category: dict[int, Decimal] = {}
-    period_actual_by_category: dict[int, Decimal] = {}
-    period_ranges_by_category = {
-        category.id: period_date_range(
-            budget_month.year, budget_month.month, period.index
-        )
-        for period in PERIOD_DEFINITIONS
-        if (category := categories_by_period.get(period.index)) is not None
-    }
-    for expense in main_expenses:
-        amount = abs(expense.amount)
-        direct_actual_spent_total += amount
-        main_actual_by_category[expense.category_id] = (
-            main_actual_by_category.get(expense.category_id, Decimal("0")) + amount
-        )
-        period_range = period_ranges_by_category.get(expense.category_id)
-        if period_range is not None and period_range[0] <= expense.expense_date <= period_range[1]:
-            period_actual_by_category[expense.category_id] = (
-                period_actual_by_category.get(expense.category_id, Decimal("0")) + amount
-            )
-    direct_actual_spent = to_mmk(direct_actual_spent_total)
-
-    # Prefetch each Sub Balance's categories and expenses once, then reuse those
-    # rows for totals, counts, and transaction details.
     sub_balance_rows = []
-    sub_balances = budget_month.sub_balances
-    if include_transactions:
-        sub_balances = sub_balances.prefetch_related(
-            "categories", "expenses__category"
+    for row in SubBalance.objects.filter(
+        budget_month_id__in=monthly_month_ids
+    ).prefetch_related(
+        "categories__expenses", "expenses__category", "allocations"
+    ):
+        row_expenses = list(
+            row.expenses.filter(
+                budget_month_id__in=monthly_month_ids
+            ).select_related("category")
         )
-    else:
-        report_expenses = DailyExpense.objects.filter(
-            budget_month_id=budget_month.id
-        ).only("budget_month_id", "sub_balance_id", "category_id", "amount")
-        sub_balances = sub_balances.prefetch_related(
-            "categories",
-            Prefetch("expenses", queryset=report_expenses, to_attr="_report_expenses"),
-        )
-    for row in sub_balances.all():
-        sub_expenses = (
-            [
-                expense for expense in row.expenses.all()
-                if expense.budget_month_id == budget_month.id
-            ]
-            if include_transactions
-            else row._report_expenses
-        )
-        sub_actual_spent = to_mmk(sum(
-            (abs(expense.amount) for expense in sub_expenses), Decimal("0")
-        ))
-        actual_by_sub_category: dict[int, Decimal] = {}
-        count_by_sub_category: dict[int, int] = {}
-        for expense in sub_expenses:
-            actual_by_sub_category[expense.category_id] = (
-                actual_by_sub_category.get(expense.category_id, Decimal("0"))
+        actual_by_category: dict[str, Decimal] = {}
+        for expense in row_expenses:
+            category_name = expense.category.name
+            actual_by_category[category_name] = (
+                actual_by_category.get(category_name, Decimal("0"))
                 + abs(expense.amount)
             )
-            count_by_sub_category[expense.category_id] = (
-                count_by_sub_category.get(expense.category_id, 0) + 1
+
+        if row.allocation_mode == SubBalance.INHERIT_MAIN_TOTAL:
+            balance_categories = [
+                {
+                    "name": category.name,
+                    "basis": "Budget estimate",
+                    "allocated_amount": to_mmk(category.estimated_amount),
+                    "actual_amount": to_mmk(actual_by_category.get(category.name, 0)),
+                    "remaining_balance": to_mmk(
+                        category.estimated_amount
+                        - actual_by_category.get(category.name, Decimal("0"))
+                    ),
+                }
+                for category in row.categories.all()
+            ]
+        else:
+            allocation_by_category: dict[str, Decimal] = {}
+            for allocation in row.allocations.all():
+                allocation_by_category[allocation.category] = (
+                    allocation_by_category.get(allocation.category, Decimal("0"))
+                    + allocation.amount
+                )
+            balance_categories = []
+            for category_name in sorted(
+                set(allocation_by_category) | set(actual_by_category),
+                key=str.casefold,
+            ):
+                allocated_amount = allocation_by_category.get(
+                    category_name, Decimal("0")
+                )
+                actual_amount = actual_by_category.get(category_name, Decimal("0"))
+                balance_categories.append(
+                    {
+                        "name": category_name,
+                        "basis": "Category allocation",
+                        "allocated_amount": to_mmk(allocated_amount),
+                        "actual_amount": to_mmk(actual_amount),
+                        "remaining_balance": to_mmk(
+                            allocated_amount - actual_amount
+                        ),
+                    }
+                )
+            legacy_amount = (
+                row.balance_amount
+                if row.balance_amount
+                else (row.estimated_amount or Decimal("0"))
             )
+            if legacy_amount:
+                balance_categories.insert(
+                    0,
+                    {
+                        "name": "Uncategorized opening balance",
+                        "basis": "Opening balance",
+                        "allocated_amount": to_mmk(legacy_amount),
+                        "actual_amount": Decimal("0"),
+                        "remaining_balance": to_mmk(legacy_amount),
+                    },
+                )
 
         sub_balance_rows.append({
             "id": row.id,
             "name": row.name,
+            "allocation_mode": row.allocation_mode,
             "balance_amount": to_mmk(row.balance_amount),
+            "allocated_amount": to_mmk(row.allocated_amount),
             "estimated_amount": (
                 to_mmk(row.estimated_amount)
                 if row.estimated_amount is not None else None
             ),
-            "total_actual_spent": sub_actual_spent,
-            "remaining_balance": to_mmk(row.allocated_amount - sub_actual_spent),
-            "transaction_count": len(sub_expenses),
+            "total_actual_spent": to_mmk(row.total_actual_spent),
+            "remaining_balance": to_mmk(row.remaining_balance) if row.remaining_balance is not None else None,
+            "transaction_count": row.expenses.filter(
+                budget_month_id__in=monthly_month_ids
+            ).count(),
             "categories": [
                 {
                     "name": category.name,
                     "budget_amount": to_mmk(category.estimated_amount),
-                    "actual_amount": to_mmk(actual_by_sub_category.get(category.id)),
-                    "transaction_count": count_by_sub_category.get(category.id, 0),
+                    "actual_amount": to_mmk(
+                        category.expenses.filter(
+                            sub_balance=row,
+                            budget_month_id__in=monthly_month_ids,
+                        ).aggregate(
+                            total=Sum(Abs(F("amount")))
+                        )["total"]
+                    ),
+                    "transaction_count": category.expenses.filter(
+                        sub_balance=row,
+                        budget_month_id__in=monthly_month_ids,
+                    ).count(),
                 }
                 for category in row.categories.all()
             ],
+            "balance_categories": balance_categories,
             "transactions": [
                 {
                     "date": expense.expense_date,
@@ -225,9 +302,15 @@ def generate_monthly_report(
                     "note": expense.note,
                     "amount": expense.amount,
                 }
-                for expense in sub_expenses
-            ] if include_transactions else [],
+                for expense in row_expenses
+            ],
         })
+    main_categories = [cat for cat in categories if cat.sub_balance_id is None]
+    categories_by_period = {
+        index: [cat for cat in main_categories if cat.period_index == index]
+        for index in {cat.period_index for cat in main_categories if cat.period_index is not None}
+    }
+    custom_categories = [cat for cat in main_categories if cat.period_index is None]
 
     period_reports: list[CategoryComparison] = []
     total_budget_estimated = Decimal("0")
@@ -235,12 +318,23 @@ def generate_monthly_report(
 
     # Period categories (Days 1-10, 11-20, 21-end)
     for period in PERIOD_DEFINITIONS:
-        category = categories_by_period.get(period.index)
-        budget_amount = to_mmk(category.estimated_amount if category else 0)
-        actual_amount = to_mmk(
-            period_actual_by_category.get(category.id, Decimal("0"))
-            if category else Decimal("0")
+        period_categories = categories_by_period.get(period.index, [])
+        period_category_ids = {category.id for category in period_categories}
+        budget_amount = to_mmk(
+            sum((category.estimated_amount for category in period_categories), Decimal("0"))
         )
+        start_date, end_date = period_date_range(
+            budget_month.year, budget_month.month, period.index
+        )
+        actual_amount = to_mmk(sum(
+            (
+                expense.amount
+                for expense in main_expenses
+                if expense.category_id in period_category_ids
+                and start_date <= expense.expense_date <= end_date
+            ),
+            Decimal("0"),
+        ))
         end_day = period_end_day(budget_month.year, budget_month.month, period.index)
 
         comparison = _build_comparison(
@@ -250,7 +344,9 @@ def generate_monthly_report(
             budget_amount,
             actual_amount,
         )
-        comparison.category_id = category.id if category else None
+        comparison.category_id = (
+            period_categories[0].id if period_categories else None
+        )
         period_reports.append(comparison)
         total_budget_estimated += budget_amount
 
@@ -261,7 +357,7 @@ def generate_monthly_report(
     # Custom categories (whole month)
     for category in custom_categories:
         budget_amount = to_mmk(category.estimated_amount)
-        actual_amount = to_mmk(main_actual_by_category.get(category.id, Decimal("0")))
+        actual_amount = expense_totals.get(category.id, Decimal("0"))
         comparison = _build_comparison(
             category.name,
             None,
@@ -282,16 +378,21 @@ def generate_monthly_report(
     )
 
     total_budget_estimated = to_mmk(total_budget_estimated)
-    total_money = to_mmk(budget_month.total_money)
+    input_total = InputBalance.objects.filter(
+        budget_month_id__in=monthly_month_ids
+    ).aggregate(total=Sum("amount"))["total"]
+    total_money = to_mmk(input_total)
 
     # For each period with zero spending, subtract its budget from available money
     # (that money is effectively "saved" and remains available)
     zero_spend_budget = Decimal("0")
     for period in PERIOD_DEFINITIONS:
         if period.name in zero_spend_periods:
-            category = categories_by_period.get(period.index)
-            if category:
-                zero_spend_budget += to_mmk(category.estimated_amount)
+            period_categories = categories_by_period.get(period.index, [])
+            zero_spend_budget += sum(
+                (to_mmk(category.estimated_amount) for category in period_categories),
+                Decimal("0"),
+            )
 
     adjusted_total_money = to_mmk(total_money - zero_spend_budget)
     overall_diff = adjusted_total_money - direct_actual_spent
@@ -307,7 +408,7 @@ def generate_monthly_report(
             "amount": expense.amount,
         }
         for expense in main_expenses
-    ] if include_transactions else []
+    ]
 
     return MonthlyReport(
         year=budget_month.year,
@@ -321,6 +422,7 @@ def generate_monthly_report(
         combined_actual_spent=combined_actual_spent,
         main_transaction_count=len(main_transactions),
         main_transactions=main_transactions,
+        income_by_category=income_by_category,
         remaining_balance=remaining_balance,
         overall_difference=abs(overall_diff),
         overall_status="surplus" if overall_diff >= 0 else "deficit",

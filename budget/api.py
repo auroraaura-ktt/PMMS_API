@@ -1,291 +1,765 @@
-"""Session authenticated JSON adapter for the Flutter web client.
-
-The adapter deliberately delegates writes to the existing Django views/forms.
-It introduces no new financial rules and relies on Django's session, CSRF,
-login, ownership, and staff checks.
-"""
-
 from dataclasses import asdict, is_dataclass
-from datetime import timedelta
-from decimal import Decimal
 from functools import wraps
+import logging
 
-from django.contrib.auth import login, logout
-from django.contrib.messages import get_messages
-from django.contrib.messages.constants import WARNING
-from django.contrib.auth.forms import AuthenticationForm
-from django.core.serializers.json import DjangoJSONEncoder
-from django.http import JsonResponse
+from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth.forms import PasswordChangeForm
+from django.contrib.auth.models import User
+from django.core.mail import EmailMessage
+from django.db.models import F, Sum
+from django.http import HttpResponseNotAllowed, JsonResponse
 from django.middleware.csrf import get_token
-from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
+from django.db.models.functions import Abs
 
-from budget import views
-from budget.forms import UserRegistrationForm
-from budget.models import BudgetCategory, BudgetMonth, DailyExpense, PocketUser, ReportEmailLog, SubBalance
+from budget.forms import (
+    BalanceForm,
+    BudgetMonthForm,
+    CategoryBudgetUpdateForm,
+    CustomCategoryBudgetForm,
+    DailyExpenseForm,
+    InputBalanceForm,
+    MainBalanceUpdateForm,
+    PeriodBudgetForm,
+    SubBalanceCategoryForm,
+    SubBalanceForm,
+    SubBalanceTransactionForm,
+    UnexpectedMoneyForm,
+    UserRegistrationForm,
+)
+from budget.models import (
+    Balance,
+    BudgetCategory,
+    BudgetMonth,
+    DailyExpense,
+    InputBalance,
+    PocketUser,
+    PushDevice,
+    SubBalance,
+)
 from budget.services.report_service import generate_monthly_report
+from budget.services.automated_email_service import send_category_report_email
+from budget.services.email_service import (
+    send_monthly_report_email,
+    send_sub_balance_report_email,
+)
+from budget.services.push_service import send_push_to_user
+
+logger = logging.getLogger(__name__)
 
 
 def api_login_required(view):
     @wraps(view)
     def wrapped(request, *args, **kwargs):
         if not request.user.is_authenticated:
-            return _json({"error": "Authentication required."}, 401)
+            return JsonResponse({"error": "Authentication required."}, status=401)
         return view(request, *args, **kwargs)
     return wrapped
 
 
-class _Encoder(DjangoJSONEncoder):
-    def default(self, value):
-        if isinstance(value, Decimal):
-            return str(value)
-        if is_dataclass(value):
-            return asdict(value)
-        return super().default(value)
+def _pocket_user(request):
+    pocket = PocketUser.objects.filter(auth_user=request.user).first()
+    if pocket is None:
+        pocket = PocketUser.objects.filter(email=request.user.email).first()
+    return pocket
 
 
-def _json(data, status=200):
-    if is_dataclass(data):
-        data = asdict(data)
-    return JsonResponse(data, status=status, encoder=_Encoder)
+def _errors(form):
+    return {
+        field: [item["message"] for item in errors]
+        for field, errors in form.errors.get_json_data().items()
+    }
 
 
-def _api_errors(response):
-    """Extract errors from a bound form on an existing rendered view."""
-    context = getattr(response, "context_data", None) or {}
-    errors = {}
-    for key, value in context.items():
-        if hasattr(value, "errors"):
-            form_errors = {name: [str(item) for item in items]
-                           for name, items in value.errors.items()}
-            if form_errors:
-                errors[key] = form_errors
-    return errors
-
-
-def _finish_existing_view(request, response):
-    if response.status_code in (301, 302, 303, 307, 308):
-        warnings = [str(message) for message in get_messages(request) if message.level >= WARNING]
-        if warnings:
-            return _json({"ok": False, "error": " ".join(warnings)}, 400)
-        return _json({"ok": True, "next": response["Location"]})
-    if response.status_code >= 400:
-        errors = _api_errors(response)
-        return _json({"ok": False, "errors": errors} if errors else {
-            "ok": False, "error": response.reason_phrase or "Request failed."
-        }, response.status_code)
-    errors = _api_errors(response)
-    if errors:
-        return _json({"ok": False, "errors": errors}, 400)
-    return _json({"ok": False, "error": "The submitted data did not pass validation."}, 400)
+def _json_report(report):
+    data = asdict(report) if is_dataclass(report) else report
+    return data
 
 
 @ensure_csrf_cookie
 @require_GET
 def csrf(request):
-    return _json({"csrfToken": get_token(request)})
+    return JsonResponse({"csrfToken": get_token(request)})
 
 
 @require_POST
 def login_api(request):
-    form = AuthenticationForm(request, data=request.POST)
-    if not form.is_valid():
-        return _json({"ok": False, "errors": form.errors.get_json_data()}, 400)
-    user = form.get_user()
+    username = request.POST.get("username", "").strip()
+    password = request.POST.get("password", "")
+    user = authenticate(request, username=username, password=password)
+    if user is None or not user.is_active:
+        return JsonResponse({"error": "Invalid username or password."}, status=400)
     login(request, user)
-    return _json({"ok": True, "user": {"username": user.get_username(), "isStaff": user.is_staff}})
+    pocket = _pocket_user(request)
+    return JsonResponse({
+        "ok": True,
+        "user": {
+            "username": user.username,
+            "isStaff": user.is_staff,
+            "name": pocket.name if pocket else user.username,
+        },
+    })
 
 
 @require_POST
 def register_api(request):
     form = UserRegistrationForm(request.POST)
     if not form.is_valid():
-        return _json({"ok": False, "errors": form.errors.get_json_data()}, 400)
+        return JsonResponse({"errors": _errors(form)}, status=400)
     user = form.save()
     login(request, user)
-    return _json({"ok": True, "user": {"username": user.get_username(), "isStaff": user.is_staff}}, 201)
+    pocket = _pocket_user(request)
+    return JsonResponse({
+        "ok": True,
+        "user": {
+            "username": user.username,
+            "isStaff": user.is_staff,
+            "name": pocket.name if pocket else user.username,
+        },
+    })
 
 
+@api_login_required
 @require_POST
 def logout_api(request):
     logout(request)
-    return _json({"ok": True})
+    return JsonResponse({"ok": True})
 
 
 @api_login_required
 @require_GET
 def me(request):
-    pocket = getattr(request.user, "pocket_user_profile", None)
-    return _json({"username": request.user.get_username(), "isStaff": request.user.is_staff,
-                  "name": pocket.name if pocket else request.user.get_username()})
-
-
-@api_login_required
-@require_GET
-def dashboard(request):
-    pocket = views._current_pocket_user(request)
-    months = BudgetMonth.objects.filter(user=pocket).select_related("balance")
-    rows = []
-    for month in months:
-        report = generate_monthly_report(month.id, include_transactions=False)
-        rows.append({"id": month.id, "name": month.name or month.month_label,
-                     "year": month.year, "month": month.month,
-                     "monthLabel": month.month_label, "totalMoney": month.total_money,
-                     "balance": month.balance.name if month.balance else None,
-                     "report": report})
-    balances = list(pocket.balances.values("id", "name"))
-    return _json({"user": {"username": request.user.get_username(), "name": pocket.name},
-                  "balances": balances, "months": rows})
-
-
-@api_login_required
-@require_GET
-def month_detail(request, month_id):
-    pocket = views._current_pocket_user(request)
-    month = BudgetMonth.objects.filter(id=month_id, user=pocket).first()
-    if not month:
-        return _json({"error": "Main Balance not found."}, 404)
-    report = generate_monthly_report(month.id)
-    categories = list(BudgetCategory.objects.filter(budget_month=month).values(
-        "id", "name", "estimated_amount", "period_index", "sub_balance_id"))
-    expenses = list(DailyExpense.objects.filter(budget_month=month).select_related(
-        "category", "sub_balance").values("id", "expense_date", "amount", "note",
-        "category_id", "sub_balance_id", "category__name", "sub_balance__name"))
-    subs = list(SubBalance.objects.filter(budget_month=month).values(
-        "id", "name", "balance_amount", "balance_date", "estimated_amount"))
-    return _json({"id": month.id, "name": month.name or month.month_label,
-                  "monthLabel": month.month_label, "year": month.year,
-                  "month": month.month, "totalMoney": month.total_money,
-                  "report": report, "categories": categories,
-                  "expenses": expenses, "subBalances": subs})
-
-
-@api_login_required
-@require_GET
-def sub_balance_detail(request, sub_balance_id):
-    pocket = views._current_pocket_user(request)
-    sub = SubBalance.objects.filter(id=sub_balance_id, budget_month__user=pocket).first()
-    if not sub:
-        return _json({"error": "Sub Balance not found."}, 404)
-    created_local = timezone.localtime(sub.created_at)
-    report_due_date = created_local.date() + timedelta(days=15)
-    return _json({"id": sub.id, "name": sub.name,
-                  "monthId": sub.budget_month_id, "monthLabel": sub.budget_month.month_label,
-                  "balanceAmount": sub.balance_amount, "balanceDate": sub.balance_date,
-                  "createdAt": created_local.date(), "reportDueDate": report_due_date,
-                  "today": timezone.localdate(),
-                  "scheduledSent": ReportEmailLog.objects.filter(
-                      budget_month=sub.budget_month, report_type=f"sb15_{sub.id}"
-                  ).exists(),
-                  "finishSent": ReportEmailLog.objects.filter(
-                      budget_month=sub.budget_month, report_type=f"sbfn_{sub.id}"
-                  ).exists(),
-                  "allocatedAmount": sub.allocated_amount,
-                  "totalActualSpent": sub.total_actual_spent,
-                  "remainingBalance": sub.remaining_balance,
-                  "categories": [{"id": category.id, "name": category.name,
-                                  "estimated_amount": category.estimated_amount,
-                                  "actual_amount": sum(abs(expense.amount) for expense in category.expenses.filter(
-                                      sub_balance=sub, budget_month_id=sub.budget_month_id
-                                  ))}
-                                 for category in sub.categories.all()],
-                  "expenses": list(sub.expenses.select_related("category").values(
-                      "id", "expense_date", "amount", "note", "category_id", "category__name"))})
-
-
-@api_login_required
-@require_GET
-def report(request, month_id):
-    pocket = views._current_pocket_user(request)
-    if not BudgetMonth.objects.filter(id=month_id, user=pocket).exists():
-        return _json({"error": "Main Balance not found."}, 404)
-    return _json(generate_monthly_report(month_id))
+    pocket = _pocket_user(request)
+    return JsonResponse({
+        "username": request.user.username,
+        "isStaff": request.user.is_staff,
+        "name": pocket.name if pocket else request.user.username,
+    })
 
 
 @api_login_required
 @require_POST
-def dashboard_action(request):
-    """Run a dashboard form action through the established validation path."""
-    response = views.dashboard(request)
-    return _finish_existing_view(request, response)
+def push_register(request):
+    pocket = _pocket_user(request)
+    if pocket is None:
+        return JsonResponse({"error": "Pocket profile not found."}, status=404)
+
+    token = request.POST.get("token", "").strip()
+    if not token:
+        return JsonResponse({"error": "Push token is required."}, status=400)
+
+    platform = request.POST.get("platform", "").strip()[:20]
+    device, created = PushDevice.objects.update_or_create(
+        token=token,
+        defaults={"user": pocket, "platform": platform, "is_active": True},
+    )
+    if not created:
+        device.save(update_fields=["user", "platform", "is_active", "updated_at"])
+    return JsonResponse({"ok": True})
 
 
 @api_login_required
 @require_POST
-def main_balance_action(request, month_id):
-    action = request.POST.get("action")
-    if action == "edit":
-        response = views.edit_main_balance(request, month_id)
-    elif action == "delete":
-        response = views.delete_main_balance(request, month_id)
-    elif action == "create_sub_balance":
-        response = views.create_sub_balance(request, month_id)
-    else:
-        return _json({"error": "Unsupported Main Balance action."}, 400)
-    return _finish_existing_view(request, response)
-
-
-@api_login_required
-@require_POST
-def sub_balance_action(request, sub_balance_id):
-    action = request.POST.get("action")
-    if action == "edit":
-        response = views.edit_sub_balance(request, sub_balance_id)
-    elif action == "delete":
-        response = views.delete_sub_balance(request, sub_balance_id)
-    elif action == "finish":
-        response = views.finish_sub_balance(request, sub_balance_id)
-    else:
-        # Category and transaction workflows are implemented in this existing view.
-        response = views.sub_balance_detail(request, sub_balance_id)
-    return _finish_existing_view(request, response)
-
-
-@api_login_required
-@require_POST
-def report_action(request, month_id):
-    pocket = views._current_pocket_user(request)
-    if not BudgetMonth.objects.filter(id=month_id, user=pocket).exists():
-        return _json({"error": "Main Balance not found."}, 404)
-    # Report email behavior and report generation remain in the existing view.
-    request.POST = request.POST.copy()
-    request.POST["budget_month"] = str(month_id)
-    response = views.reports(request)
-    return _finish_existing_view(request, response)
+def push_unregister(request):
+    pocket = _pocket_user(request)
+    if pocket is None:
+        return JsonResponse({"error": "Pocket profile not found."}, status=404)
+    token = request.POST.get("token", "").strip()
+    if not token:
+        return JsonResponse({"error": "Push token is required."}, status=400)
+    PushDevice.objects.filter(user=pocket, token=token).update(is_active=False)
+    return JsonResponse({"ok": True})
 
 
 @api_login_required
 @require_POST
 def password_action(request):
-    return _finish_existing_view(request, views.change_password_view(request))
+    form = PasswordChangeForm(user=request.user, data=request.POST)
+    if not form.is_valid():
+        return JsonResponse({"errors": _errors(form)}, status=400)
+    form.save()
+    return JsonResponse({"ok": True})
+
+
+@api_login_required
+@require_GET
+def dashboard(request):
+    pocket = _pocket_user(request)
+    if pocket is None:
+        return JsonResponse({"error": "Pocket profile not found."}, status=404)
+
+    balances = [
+        {"id": item.pk, "name": item.name}
+        for item in pocket.balances.all()
+    ]
+    budget_months = list(
+        BudgetMonth.objects.filter(user=pocket)
+        .select_related("balance")
+        .order_by("-year", "-month", "-id")
+    )
+    expense_totals = {
+        row["budget_month_id"]: row["total"] or 0
+        for row in DailyExpense.objects.filter(
+            budget_month__user=pocket
+        )
+        .values("budget_month_id")
+        .annotate(total=Sum(Abs(F("amount"))))
+    }
+    months = []
+    for month in budget_months:
+        months.append({
+            "id": month.pk,
+            "name": month.name,
+            "year": month.year,
+            "month": month.month,
+            "monthLabel": month.month_label,
+            "balance": month.balance.name if month.balance else None,
+            "balanceId": month.balance_id,
+            "category": month.category,
+            "totalMoney": str(month.total_money),
+            # The dashboard only needs the combined spending total. Generate
+            # the full report lazily on the Main Balance detail/report screen.
+            "report": {"total_actual_spent": str(expense_totals.get(month.pk, 0))},
+        })
+    return JsonResponse({
+        "user": {"name": pocket.name, "email": pocket.email, "username": request.user.username},
+        "balances": balances,
+        "months": months,
+    })
+
+
+@api_login_required
+@require_POST
+def dashboard_action(request):
+    pocket = _pocket_user(request)
+    if pocket is None:
+        return JsonResponse({"error": "Pocket profile not found."}, status=404)
+
+    action = request.POST.get("action")
+    if action == "create_balance":
+        form = BalanceForm(request.POST)
+        if form.is_valid():
+            balance = form.save(commit=False)
+            balance.user = pocket
+            balance.save()
+            return JsonResponse({"ok": True, "id": balance.pk})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+
+    if action == "create_budget":
+        form = BudgetMonthForm(request.POST)
+        form.fields["balance"].queryset = pocket.balances.all()
+        if form.is_valid():
+            month = form.save(commit=False)
+            month.user = pocket
+            month.save()
+            return JsonResponse({"ok": True, "id": month.pk})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+
+    if action == "edit_budget_month":
+        month = BudgetMonth.objects.filter(
+            pk=request.POST.get("budget_month_id"),
+            user=pocket,
+        ).first()
+        if month is None:
+            return JsonResponse({"error": "Main Balance not found."}, status=404)
+        form = MainBalanceUpdateForm(request.POST, instance=month)
+        form.fields["balance"].queryset = pocket.balances.all()
+        if form.is_valid():
+            form.save()
+            return JsonResponse({"ok": True})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+
+    if action == "delete_budget_month":
+        month = BudgetMonth.objects.filter(
+            pk=request.POST.get("budget_month_id"),
+            user=pocket,
+        ).first()
+        if month is None:
+            return JsonResponse({"error": "Main Balance not found."}, status=404)
+        month.delete()
+        return JsonResponse({"ok": True})
+
+    if action == "delete_balance":
+        balance = Balance.objects.filter(
+            pk=request.POST.get("balance_id"),
+            user=pocket,
+        ).first()
+        if balance is None:
+            return JsonResponse({"error": "Wallet group not found."}, status=404)
+        if balance.months.exists():
+            return JsonResponse(
+                {"error": "Delete the Main Balances in this wallet group first."},
+                status=400,
+            )
+        balance.delete()
+        return JsonResponse({"ok": True})
+
+    if action == "add_money_entry":
+        month = BudgetMonth.objects.filter(pk=request.POST.get("budget_month"), user=pocket).first()
+        if month is None:
+            return JsonResponse({"error": "Main Balance not found."}, status=404)
+        form = InputBalanceForm(request.POST)
+        if form.is_valid():
+            entry = form.save(commit=False)
+            entry.budget_month = month
+            entry.save()
+            return JsonResponse({"ok": True, "id": entry.pk})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+
+    if action in ("add_expense", "add_transaction"):
+        month = BudgetMonth.objects.filter(pk=request.POST.get("budget_month"), user=pocket).first()
+        if month is None:
+            return JsonResponse({"error": "Main Balance not found."}, status=404)
+        form = DailyExpenseForm(
+            request.POST,
+            month_qs=BudgetMonth.objects.filter(pk=month.pk),
+            category_qs=month.categories.all(),
+            sub_balance_qs=month.sub_balances.all(),
+            sub_balance_required=request.POST.get("expense_type") == "sub",
+        )
+        if form.is_valid():
+            expense = form.save(commit=False)
+            expense.budget_month = month
+            expense.save()
+            if expense.category_id:
+                try:
+                    send_category_report_email(expense.category)
+                except Exception:
+                    logger.exception("Failed to send category report from mobile API.")
+            return JsonResponse({"ok": True, "id": expense.pk})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+
+    if action == "create_expense_category":
+        month = BudgetMonth.objects.filter(pk=request.POST.get("budget_month"), user=pocket).first()
+        if month is None:
+            return JsonResponse({"error": "Main Balance not found."}, status=404)
+        name = request.POST.get("name", "").strip()
+        if not name:
+            return JsonResponse({"error": "Category name is required."}, status=400)
+        sub = None
+        if request.POST.get("category_type") == "sub":
+            sub = month.sub_balances.filter(pk=request.POST.get("sub_balance")).first()
+            if sub is None:
+                return JsonResponse({"error": "Sub-Balance not found."}, status=404)
+        if BudgetCategory.objects.filter(
+            budget_month=month,
+            sub_balance=sub,
+            name=name,
+        ).exists():
+            return JsonResponse({"error": "A category with this name already exists."}, status=400)
+        category = BudgetCategory.objects.create(
+            budget_month=month,
+            sub_balance=sub,
+            name=name,
+            estimated_amount=0,
+        )
+        return JsonResponse({"ok": True, "id": category.pk})
+
+    if action == "update_expense":
+        expense = DailyExpense.objects.filter(
+            pk=request.POST.get("expense_id"),
+            budget_month__user=pocket,
+        ).first()
+        if expense is None:
+            return JsonResponse({"error": "Expense not found."}, status=404)
+        form = DailyExpenseForm(
+            request.POST,
+            instance=expense,
+            month_qs=BudgetMonth.objects.filter(pk=expense.budget_month_id),
+            category_qs=BudgetCategory.objects.filter(
+                budget_month=expense.budget_month,
+                sub_balance=expense.sub_balance,
+            ),
+            sub_balance_qs=expense.budget_month.sub_balances.all(),
+            sub_balance_required=expense.sub_balance_id is not None,
+        )
+        if form.is_valid():
+            updated = form.save()
+            try:
+                send_category_report_email(updated.category)
+            except Exception:
+                logger.exception("Failed to send category report from mobile API.")
+            return JsonResponse({"ok": True})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+
+    if action == "delete_expense":
+        expense = DailyExpense.objects.filter(
+            pk=request.POST.get("expense_id"),
+            budget_month__user=pocket,
+        ).first()
+        if expense is None:
+            return JsonResponse({"error": "Expense not found."}, status=404)
+        expense.delete()
+        return JsonResponse({"ok": True})
+
+    if action == "finish_month":
+        month = BudgetMonth.objects.filter(
+            pk=request.POST.get("budget_month_id"),
+            user=pocket,
+        ).first()
+        if month is None:
+            return JsonResponse({"error": "Main Balance not found."}, status=404)
+        report = generate_monthly_report(month.pk, aggregate_same_month=False)
+        sent = send_monthly_report_email(pocket.email, pocket.name, report)
+        if sent:
+            send_push_to_user(
+                pocket,
+                "Monthly report ready",
+                f"{month.month_label}: your monthly report is available.",
+                {"type": "monthly_report", "monthId": str(month.id)},
+            )
+        return JsonResponse({"ok": sent})
+
+    if action == "add_extra_money":
+        month = BudgetMonth.objects.filter(
+            pk=request.POST.get("budget_month"),
+            user=pocket,
+        ).first()
+        if month is None:
+            return JsonResponse({"error": "Main Balance not found."}, status=404)
+        form = UnexpectedMoneyForm(
+            request.POST,
+            month_qs=BudgetMonth.objects.filter(pk=month.pk),
+            category_qs=month.categories.filter(sub_balance__isnull=True),
+        )
+        if form.is_valid():
+            entry = form.save(commit=False)
+            entry.budget_month = month
+            entry.save()
+            return JsonResponse({"ok": True, "id": entry.pk})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+
+    if action == "save_custom_category_budget":
+        month = BudgetMonth.objects.filter(pk=request.POST.get("budget_month"), user=pocket).first()
+        if month is None:
+            return JsonResponse({"error": "Main Balance not found."}, status=404)
+        form = CustomCategoryBudgetForm(
+            request.POST,
+            month_qs=BudgetMonth.objects.filter(pk=month.pk),
+            category_qs=month.categories.all(),
+        )
+        if form.is_valid():
+            form.save()
+            return JsonResponse({"ok": True})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+
+    if action == "update_category_budget":
+        category = BudgetCategory.objects.filter(
+            pk=request.POST.get("category_id"),
+            budget_month__user=pocket,
+        ).first()
+        if category is None:
+            return JsonResponse({"error": "Category not found."}, status=404)
+        form = CategoryBudgetUpdateForm(request.POST)
+        if form.is_valid():
+            category.estimated_amount = form.cleaned_data["estimated_amount"]
+            category.save(update_fields=["estimated_amount"])
+            return JsonResponse({"ok": True})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+
+    if action == "save_period_budget":
+        month = BudgetMonth.objects.filter(
+            pk=request.POST.get("budget_month"),
+            user=pocket,
+        ).first()
+        if month is None:
+            return JsonResponse({"error": "Main Balance not found."}, status=404)
+        form = PeriodBudgetForm(request.POST, month_qs=BudgetMonth.objects.filter(pk=month.pk))
+        if form.is_valid():
+            form.save()
+            return JsonResponse({"ok": True})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+
+    if action == "delete_category_budget":
+        category = BudgetCategory.objects.filter(
+            pk=request.POST.get("category_id"),
+            budget_month__user=pocket,
+        ).first()
+        if category is None:
+            return JsonResponse({"error": "Category not found."}, status=404)
+        if category.expenses.exists():
+            return JsonResponse(
+                {"error": "A category with expense history cannot be deleted."},
+                status=400,
+            )
+        category.delete()
+        return JsonResponse({"ok": True})
+
+    return JsonResponse({"error": "Unsupported dashboard action."}, status=400)
+
+
+@api_login_required
+@require_GET
+def month_detail(request, month_id):
+    pocket = _pocket_user(request)
+    month = BudgetMonth.objects.filter(pk=month_id, user=pocket).select_related("balance").first()
+    if month is None:
+        return JsonResponse({"error": "Main Balance not found."}, status=404)
+
+    report = generate_monthly_report(month.pk, aggregate_same_month=False)
+    categories = [
+        {
+            "id": item.pk,
+            "name": item.name,
+            "estimated_amount": str(item.estimated_amount),
+            "period_index": item.period_index,
+            "sub_balance_id": item.sub_balance_id,
+        }
+        for item in month.categories.all()
+    ]
+    subs = [
+        {
+            "id": item.pk,
+            "name": item.name,
+            "allocationMode": item.allocation_mode,
+            "sourceInputBalanceId": item.source_input_balance_id,
+            "balance_amount": str(item.balance_amount),
+            "balance_date": item.balance_date.isoformat() if item.balance_date else None,
+            "allocatedAmount": str(item.allocated_amount),
+            "totalActualSpent": str(item.total_actual_spent),
+            "remainingBalance": str(item.remaining_balance),
+        }
+        for item in month.sub_balances.all()
+    ]
+    expenses = [
+        {
+            "id": item.pk,
+            "category__name": item.category.name,
+            "category_id": item.category_id,
+            "sub_balance_id": item.sub_balance_id,
+            "expense_date": item.expense_date.isoformat(),
+            "amount": str(item.amount),
+            "note": item.note,
+        }
+        for item in month.expenses.select_related("category").order_by("-expense_date", "-id")
+    ]
+    input_entries = [
+        {
+            "id": item.pk,
+            "category": item.category,
+            "amount": str(item.amount),
+            "note": item.note,
+            "created_at": item.created_at.isoformat(),
+        }
+        for item in month.input_balances.all()
+    ]
+    return JsonResponse({
+        "id": month.pk,
+        "name": month.name,
+        "year": month.year,
+        "month": month.month,
+        "monthLabel": month.month_label,
+        "balance": month.balance.name if month.balance else None,
+        "totalMoney": str(month.total_money),
+        "inputBalances": input_entries,
+        "subBalances": subs,
+        "categories": categories,
+        "expenses": expenses,
+        "report": _json_report(report),
+    })
+
+
+@api_login_required
+@require_POST
+def main_balance_action(request, month_id):
+    pocket = _pocket_user(request)
+    month = BudgetMonth.objects.filter(pk=month_id, user=pocket).first()
+    if month is None:
+        return JsonResponse({"error": "Main Balance not found."}, status=404)
+
+    action = request.POST.get("action")
+    if action == "edit":
+        form = MainBalanceUpdateForm(request.POST, instance=month)
+        form.fields["balance"].queryset = pocket.balances.all()
+        if form.is_valid():
+            form.save()
+            return JsonResponse({"ok": True})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+    if action == "create_sub_balance":
+        form = SubBalanceForm(
+            request.POST,
+            parent_month=month,
+            month_qs=BudgetMonth.objects.filter(pk=month.pk),
+            input_balance_qs=month.input_balances.all(),
+        )
+        if form.is_valid():
+            sub = form.save(commit=False)
+            sub.budget_month = month
+            sub.save()
+            return JsonResponse({"ok": True, "id": sub.pk})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+    if action == "delete":
+        month.delete()
+        return JsonResponse({"ok": True})
+    return JsonResponse({"error": "Unsupported Main Balance action."}, status=400)
+
+
+@api_login_required
+@require_GET
+def sub_balance_detail(request, sub_balance_id):
+    pocket = _pocket_user(request)
+    sub = SubBalance.objects.filter(pk=sub_balance_id, budget_month__user=pocket).select_related("budget_month").first()
+    if sub is None:
+        return JsonResponse({"error": "Sub Balance not found."}, status=404)
+    categories = [
+        {"id": item.pk, "name": item.name, "estimated_amount": str(item.estimated_amount)}
+        for item in sub.categories.all()
+    ]
+    expenses = [
+        {"id": item.pk, "category_id": item.category_id, "category__name": item.category.name, "expense_date": item.expense_date.isoformat(), "amount": str(item.amount), "note": item.note}
+        for item in sub.expenses.select_related("category").order_by("-expense_date", "-id")
+    ]
+    return JsonResponse({
+        "id": sub.pk,
+        "name": sub.name,
+        "monthLabel": sub.budget_month.month_label,
+        "budgetMonthId": sub.budget_month_id,
+        "year": sub.budget_month.year,
+        "month": sub.budget_month.month,
+        "allocationMode": sub.allocation_mode,
+        "sourceInputBalanceId": sub.source_input_balance_id,
+        "balance_amount": str(sub.balance_amount),
+        "balanceAmount": str(sub.balance_amount),
+        "balanceDate": sub.balance_date.isoformat() if sub.balance_date else "",
+        "allocatedAmount": str(sub.allocated_amount),
+        "totalActualSpent": str(sub.total_actual_spent),
+        "remainingBalance": str(sub.remaining_balance),
+        "categories": categories,
+        "expenses": expenses,
+    })
+
+
+@api_login_required
+@require_POST
+def sub_balance_action(request, sub_balance_id):
+    pocket = _pocket_user(request)
+    sub = SubBalance.objects.filter(
+        pk=sub_balance_id,
+        budget_month__user=pocket,
+    ).first()
+    if sub is None:
+        return JsonResponse({"error": "Sub Balance not found."}, status=404)
+    action = request.POST.get("action")
+    if action == "edit":
+        form = SubBalanceForm(
+            request.POST,
+            instance=sub,
+            parent_month=sub.budget_month,
+            month_qs=BudgetMonth.objects.filter(pk=sub.budget_month_id),
+            input_balance_qs=sub.budget_month.input_balances.all(),
+        )
+        if form.is_valid():
+            form.save()
+            return JsonResponse({"ok": True})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+    if action == "add_category":
+        form = SubBalanceCategoryForm(request.POST, sub_balance=sub)
+        if form.is_valid():
+            category = form.save()
+            return JsonResponse({"ok": True, "id": category.pk})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+    if action == "delete_category":
+        category = sub.categories.filter(pk=request.POST.get("category_id")).first()
+        if category is None:
+            return JsonResponse({"error": "Category not found."}, status=404)
+        if category.expenses.exists():
+            return JsonResponse({"error": "A category used by an existing transaction cannot be deleted."}, status=400)
+        category.delete()
+        return JsonResponse({"ok": True})
+    if action == "add_transaction":
+        form = SubBalanceTransactionForm(request.POST, sub_balance=sub)
+        if form.is_valid():
+            expense = form.save()
+            try:
+                send_category_report_email(expense.category)
+            except Exception:
+                logger.exception("Failed to send Sub-Balance category report.")
+            return JsonResponse({"ok": True, "id": expense.pk})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+    if action == "update_transaction":
+        expense = sub.expenses.filter(pk=request.POST.get("transaction_id")).first()
+        if expense is None:
+            return JsonResponse({"error": "Transaction not found."}, status=404)
+        form = SubBalanceTransactionForm(
+            request.POST,
+            instance=expense,
+            sub_balance=sub,
+        )
+        if form.is_valid():
+            expense = form.save()
+            try:
+                send_category_report_email(expense.category)
+            except Exception:
+                logger.exception("Failed to send updated Sub-Balance category report.")
+            return JsonResponse({"ok": True, "id": expense.pk})
+        return JsonResponse({"errors": _errors(form)}, status=400)
+    if action == "delete_transaction":
+        expense = sub.expenses.filter(pk=request.POST.get("transaction_id")).first()
+        if expense is None:
+            return JsonResponse({"error": "Transaction not found."}, status=404)
+        expense.delete()
+        return JsonResponse({"ok": True})
+    if action == "finish":
+        sent = send_sub_balance_report_email(sub)
+        if sent:
+            send_push_to_user(
+                pocket,
+                "Sub Balance report ready",
+                f"{sub.name}: your report is available.",
+                {"type": "sub_balance_report", "subBalanceId": str(sub.id)},
+            )
+        return JsonResponse({"ok": sent})
+    if action == "delete":
+        sub.delete()
+        return JsonResponse({"ok": True})
+    return JsonResponse({"error": "Unsupported Sub Balance action."}, status=400)
+
+
+@api_login_required
+@require_GET
+def report(request, month_id):
+    pocket = _pocket_user(request)
+    month = BudgetMonth.objects.filter(pk=month_id, user=pocket).first()
+    if month is None:
+        return JsonResponse({"error": "Main Balance not found."}, status=404)
+    return JsonResponse(_json_report(generate_monthly_report(month.pk, aggregate_same_month=False)))
+
+
+@api_login_required
+@require_POST
+def report_action(request, month_id):
+    pocket = _pocket_user(request)
+    month = BudgetMonth.objects.filter(pk=month_id, user=pocket).first()
+    if month is None:
+        return JsonResponse({"error": "Main Balance not found."}, status=404)
+    if request.POST.get("action") != "email":
+        return JsonResponse({"error": "Unsupported report action."}, status=400)
+    report_data = generate_monthly_report(month.pk, aggregate_same_month=False)
+    sent = send_monthly_report_email(pocket.email, pocket.name, report_data)
+    if sent:
+        send_push_to_user(
+            pocket,
+            "Monthly report ready",
+            f"{month.month_label}: your report is available.",
+            {"type": "monthly_report", "monthId": str(month.id)},
+        )
+    return JsonResponse(
+        {"ok": sent, "report": _json_report(report_data)}
+    )
 
 
 @api_login_required
 @require_GET
 def admin_dashboard(request):
     if not request.user.is_staff:
-        return _json({"error": "Administrator access required."}, 403)
-    context = views._admin_dashboard_context()
-    return _json({key: context[key] for key in (
-        "total_users", "total_balances", "total_months", "total_categories",
-        "total_expenses", "total_emails", "total_allocated", "total_direct_spent",
-        "total_sub_balance_spent", "total_spent", "total_remaining",
-    )} | {
-        "recentUsers": [{"name": item.name, "email": item.email} for item in context["recent_users"]],
-        "recentMonths": [{"name": item.name or item.month_label, "owner": item.user.name,
-                          "monthLabel": item.month_label, "totalMoney": item.total_money}
-                         for item in context["recent_months"]],
-        "recentExpenses": [{"owner": item.budget_month.user.name,
-                    "monthLabel": item.budget_month.month_label,
-                    "date": item.expense_date,
-                    "balance": item.sub_balance.name if item.sub_balance else "Main Balance direct",
-                    "category": item.category.name, "amount": item.amount}
-                   for item in context["recent_expenses"]],
-        "recentEmails": [{"owner": item.budget_month.user.name,
-                          "monthLabel": item.budget_month.month_label,
-                          "reportType": item.get_report_type_display(), "sentAt": item.sent_at}
-                         for item in context["recent_emails"]],
+        return JsonResponse({"error": "Administrator access required."}, status=403)
+    return JsonResponse({
+        "total_users": PocketUser.objects.count(),
+        "total_months": BudgetMonth.objects.count(),
+        "total_expenses": DailyExpense.objects.count(),
+        "total_allocated": str(sum((item.allocated_amount for item in SubBalance.objects.all()), 0)),
+        "total_spent": str(sum((item.total_actual_spent for item in SubBalance.objects.all()), 0)),
     })
 
 
@@ -293,23 +767,38 @@ def admin_dashboard(request):
 @require_GET
 def admin_users(request):
     if not request.user.is_staff:
-        return _json({"error": "Administrator access required."}, 403)
-    context = views._admin_users_context()
+        return JsonResponse({"error": "Administrator access required."}, status=403)
     users = []
-    for item in context["users"]:
-        auth = item.auth_user
-        users.append({"id": item.id, "name": item.name, "email": item.email,
-                      "username": auth.username if auth else None,
-                      "active": auth.is_active if auth else None,
-                      "isStaff": auth.is_staff if auth else False,
-                      "createdAt": item.created_at,
-                      "balanceCount": item.num_balances, "monthCount": item.num_months})
-    return _json({"users": users})
+    for pocket in PocketUser.objects.select_related("auth_user").all():
+        users.append({
+            "id": pocket.pk,
+            "name": pocket.name,
+            "email": pocket.email,
+            "username": pocket.auth_user.username if pocket.auth_user else "",
+            "isActive": pocket.auth_user.is_active if pocket.auth_user else False,
+            "monthCount": pocket.months.count(),
+        })
+    return JsonResponse({"users": users})
 
 
 @api_login_required
 @require_POST
 def admin_users_action(request):
     if not request.user.is_staff:
-        return _json({"error": "Administrator access required."}, 403)
-    return _finish_existing_view(request, views.admin_users(request))
+        return JsonResponse({"error": "Administrator access required."}, status=403)
+    action = request.POST.get("action")
+    user_id = request.POST.get("user_id")
+    pocket = PocketUser.objects.filter(pk=user_id).select_related("auth_user").first()
+    if pocket is None:
+        return JsonResponse({"error": "User not found."}, status=404)
+    if action == "toggle_active" and pocket.auth_user:
+        pocket.auth_user.is_active = not pocket.auth_user.is_active
+        pocket.auth_user.save(update_fields=["is_active"])
+    elif action == "delete_user":
+        auth_user = pocket.auth_user
+        pocket.delete()
+        if auth_user:
+            auth_user.delete()
+    else:
+        return JsonResponse({"error": "Unsupported admin action."}, status=400)
+    return JsonResponse({"ok": True})
