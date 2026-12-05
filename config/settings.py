@@ -27,11 +27,32 @@ ALLOWED_HOSTS = [
 if ON_VERCEL:
     ALLOWED_HOSTS.append(".vercel.app")
 
+_local_flutter_origins = [
+    "http://127.0.0.1:8082",
+    "http://127.0.0.1:8083",
+    "http://127.0.0.1:8084",
+    "http://localhost:8082",
+    "http://localhost:8083",
+    "http://localhost:8084",
+]
+
+CORS_ALLOWED_ORIGINS = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv(
+        "CORS_ALLOWED_ORIGINS", ",".join(_local_flutter_origins)
+    ).split(",")
+    if origin.strip()
+]
+
 CSRF_TRUSTED_ORIGINS = [
     origin.strip()
     for origin in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",")
     if origin.strip()
 ]
+CSRF_TRUSTED_ORIGINS.extend(
+    origin for origin in CORS_ALLOWED_ORIGINS
+    if origin not in CSRF_TRUSTED_ORIGINS
+)
 
 if ON_VERCEL:
     CSRF_TRUSTED_ORIGINS.append("https://*.vercel.app")
@@ -51,6 +72,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "budget.middleware.CredentialedCorsMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "budget.middleware.AutoEmailMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -61,6 +83,14 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
+
+# Flutter Web is hosted on a different origin during local development and
+# uses Django's session and CSRF cookies. Cross-site cookies must be Secure.
+if ON_VERCEL:
+    SESSION_COOKIE_SAMESITE = "None"
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SAMESITE = "None"
+    CSRF_COOKIE_SECURE = True
 
 ROOT_URLCONF = "config.urls"
 

@@ -9,12 +9,42 @@ deduplicates messages that were successfully sent.
 import logging
 
 from django.core.cache import cache
+from django.conf import settings
 from django.utils import timezone
+from django.http import HttpResponse
+from django.utils.cache import patch_vary_headers
 
 logger = logging.getLogger(__name__)
 
 CACHE_KEY = "pmms_auto_emails_last_run"
 CACHE_TTL = 60 * 60 * 12  # 12 hours; date-specific keys reset at midnight
+
+
+class CredentialedCorsMiddleware:
+    """Allow configured Flutter Web origins to use session-backed API routes."""
+
+    allowed_methods = "GET, POST, OPTIONS"
+    allowed_headers = "Accept, Content-Type, X-CSRFToken"
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        origin = request.headers.get("Origin", "").rstrip("/")
+        allowed = origin in settings.CORS_ALLOWED_ORIGINS
+
+        if request.method == "OPTIONS" and allowed:
+            response = HttpResponse(status=200)
+        else:
+            response = self.get_response(request)
+
+        if allowed:
+            response["Access-Control-Allow-Origin"] = origin
+            response["Access-Control-Allow-Credentials"] = "true"
+            response["Access-Control-Allow-Methods"] = self.allowed_methods
+            response["Access-Control-Allow-Headers"] = self.allowed_headers
+            patch_vary_headers(response, ("Origin",))
+        return response
 FAILURE_RETRY_TTL = 5 * 60
 
 # Separate cache key for the two monthly report schedules (1st / 16th).
