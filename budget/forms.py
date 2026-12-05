@@ -1192,6 +1192,8 @@ class PeriodBudgetForm(forms.Form):
 
 
 class DailyExpenseForm(forms.ModelForm):
+    manual_category_name = forms.CharField(required=False, max_length=100)
+
     class Meta:
         model = DailyExpense
         fields = [
@@ -1240,6 +1242,7 @@ class DailyExpenseForm(forms.ModelForm):
         self.fields["sub_balance"].required = sub_balance_required
         self.fields["sub_balance"].empty_label = "Select a Sub-Balance..."
         self.fields["category"].queryset = BudgetCategory.objects.none()
+        self.fields["category"].required = False
         self.fields["category"].empty_label = "Select category..."
 
         month_id = None
@@ -1288,14 +1291,25 @@ class DailyExpenseForm(forms.ModelForm):
         budget_month = cleaned.get("budget_month")
         sub_balance = cleaned.get("sub_balance")
         category = cleaned.get("category")
-        expense_date = cleaned.get("expense_date")
         amount = cleaned.get("amount")
+        manual_category_name = (cleaned.get("manual_category_name") or "").strip()
 
         if sub_balance and budget_month and sub_balance.budget_month_id != budget_month.id:
             self.add_error(
                 "sub_balance",
                 "Selected Sub-Balance does not belong to the chosen Main Balance month.",
             )
+
+        if manual_category_name and budget_month:
+            category = BudgetCategory.objects.filter(
+                budget_month=budget_month,
+                sub_balance=sub_balance,
+                name__iexact=manual_category_name,
+            ).first()
+            cleaned["category"] = category
+
+        if not category and not manual_category_name:
+            self.add_error("category", "Choose an existing category or enter a category name.")
 
         if budget_month and category and category.budget_month_id != budget_month.id:
             self.add_error(
@@ -1318,6 +1332,23 @@ class DailyExpenseForm(forms.ModelForm):
             self.add_error("amount", "Expense amount must be greater than zero.")
 
         return cleaned
+
+    def save(self, commit=True):
+        expense = super().save(commit=False)
+        manual_category_name = (self.cleaned_data.get("manual_category_name") or "").strip()
+        if manual_category_name:
+            category = self.cleaned_data.get("category")
+            if category is None:
+                category, _ = BudgetCategory.objects.get_or_create(
+                    budget_month=expense.budget_month,
+                    sub_balance=expense.sub_balance,
+                    name=manual_category_name,
+                    defaults={"estimated_amount": Decimal("0"), "period_index": None},
+                )
+            expense.category = category
+        if commit:
+            expense.save()
+        return expense
 
 
 class UnexpectedMoneyForm(forms.ModelForm):
