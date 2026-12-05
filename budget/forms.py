@@ -11,7 +11,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
-from budget.periods import PERIOD_DEFINITIONS, period_index_for_day
+from budget.periods import PERIOD_DEFINITIONS
 from budget.services.allocation_service import available_amount_for_entry
 
 from .models import (
@@ -805,8 +805,6 @@ class SubBalanceTransactionForm(forms.ModelForm):
         month = self.sub_balance.budget_month
         if category and category.sub_balance_id != self.sub_balance.id:
             self.add_error("category", "Select a category belonging to this Sub Balance.")
-        if expense_date and (expense_date.year, expense_date.month) != (month.year, month.month):
-            self.add_error("expense_date", "Transaction date must fall within the parent Main Balance month.")
         if amount is not None and amount <= 0:
             self.add_error("amount", "Transaction amount must be greater than zero.")
         return cleaned
@@ -1316,28 +1314,8 @@ class DailyExpenseForm(forms.ModelForm):
                 "Sub-Balance categories cannot be used for Main Balance spending.",
             )
 
-        if budget_month and expense_date:
-            if (
-                expense_date.year != budget_month.year
-                or expense_date.month != budget_month.month
-            ):
-                self.add_error(
-                    "expense_date",
-                    "Expense date must fall within the selected budget month.",
-                )
-
         if amount is not None and amount <= 0:
             self.add_error("amount", "Expense amount must be greater than zero.")
-
-        if category and expense_date and category.period_index is not None:
-            expected_index = period_index_for_day(expense_date.day)
-            if category.period_index != expected_index:
-                self.add_error(
-                    "category",
-                    f"Date {expense_date} belongs to "
-                    f"'{PERIOD_DEFINITIONS[expected_index - 1].name}', "
-                    f"not '{category.name}'.",
-                )
 
         return cleaned
 
@@ -1443,26 +1421,8 @@ class UnexpectedMoneyForm(forms.ModelForm):
                 "Selected category does not belong to the chosen budget month."
             )
 
-        if budget_month and expense_date:
-            if (
-                expense_date.year != budget_month.year
-                or expense_date.month != budget_month.month
-            ):
-                raise ValidationError(
-                    "Unexpected money date must fall within the selected budget month."
-                )
-
         if amount is not None and amount <= 0:
             raise ValidationError("Unexpected money amount must be greater than zero.")
-
-        if category and expense_date and category.period_index is not None:
-            expected_index = period_index_for_day(expense_date.day)
-            if category.period_index != expected_index:
-                raise ValidationError(
-                    f"Date {expense_date} belongs to "
-                    f"'{PERIOD_DEFINITIONS[expected_index - 1].name}', "
-                    f"not '{category.name}'."
-                )
 
         return cleaned
 

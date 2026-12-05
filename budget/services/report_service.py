@@ -9,7 +9,7 @@ from django.db.models.functions import Abs
 
 from budget.currency import to_mmk
 from budget.models import BudgetCategory, BudgetMonth, DailyExpense, InputBalance, SubBalance
-from budget.periods import PERIOD_DEFINITIONS, period_date_range, period_end_day
+from budget.periods import PERIOD_DEFINITIONS, period_end_day
 
 
 @dataclass
@@ -323,16 +323,8 @@ def generate_monthly_report(
         budget_amount = to_mmk(
             sum((category.estimated_amount for category in period_categories), Decimal("0"))
         )
-        start_date, end_date = period_date_range(
-            budget_month.year, budget_month.month, period.index
-        )
         actual_amount = to_mmk(sum(
-            (
-                expense.amount
-                for expense in main_expenses
-                if expense.category_id in period_category_ids
-                and start_date <= expense.expense_date <= end_date
-            ),
+            (expense_totals.get(category_id, Decimal("0")) for category_id in period_category_ids),
             Decimal("0"),
         ))
         end_day = period_end_day(budget_month.year, budget_month.month, period.index)
