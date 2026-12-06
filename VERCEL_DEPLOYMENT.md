@@ -19,6 +19,7 @@ environment (and Preview if previews will be used):
 | `ALLOWED_HOSTS` | The API's exact production hostname, such as `pmms-mobile-api.vercel.app`; comma-separate any custom domains. |
 | `CSRF_TRUSTED_ORIGINS` | Only needed for browser-based clients; comma-separated full `https://` origins that actually call the API. Leave empty for native Android only. |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | Optional. The Firebase service-account JSON for Android push notifications; set it as a protected Vercel environment variable, never commit it. |
+| `PUSH_TEST_SECRET` | Optional. A long random secret used to authorize the temporary single-device push test endpoint. Keep it private and remove it when testing is finished. |
 
 `DATABASE_SSL_REQUIRE=True` is already the Django default. Configure SMTP
 variables (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`,
@@ -29,6 +30,22 @@ Push notifications require `FIREBASE_SERVICE_ACCOUNT_JSON` to be configured
 with credentials for the same Firebase project as the Android app. Without
 these credentials, the API records device tokens but skips sending pushes.
 Local development can continue to use `FIREBASE_CREDENTIALS_FILE`.
+
+For a server-side FCM smoke test, set `PUSH_TEST_SECRET` in the Vercel API
+project and redeploy. Send a `POST` request to
+`/api/v1/push/test/` with header `X-Push-Test-Secret: <secret>` and JSON body
+`{"token":"<FCM device token>"}`. The endpoint sends the fixed “PMMS Test”
+notification using `FIREBASE_SERVICE_ACCOUNT_JSON` and returns Firebase's
+message ID. It does not save the supplied token. Keep the test secret private
+and remove it from Vercel after testing. Example from PowerShell:
+
+```powershell
+$headers = @{ "X-Push-Test-Secret" = $env:PUSH_TEST_SECRET }
+$body = @{ token = $env:FCM_DEVICE_TOKEN } | ConvertTo-Json
+Invoke-RestMethod -Method Post `
+  -Uri "https://YOUR-API.vercel.app/api/v1/push/test/" `
+  -Headers $headers -ContentType "application/json" -Body $body
+```
 
 `config.vercel_settings` fails startup unless a secret key, explicit host, and
 PostgreSQL URL are configured. It does not use or copy the repository's local
