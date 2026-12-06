@@ -6,6 +6,7 @@ the day; failed deliveries are retried after a short cooldown. ReportEmailLog
 deduplicates messages that were successfully sent.
 """
 
+import json
 import logging
 
 from django.core.cache import cache
@@ -15,6 +16,98 @@ from django.http import HttpResponse
 from django.utils.cache import patch_vary_headers
 
 logger = logging.getLogger(__name__)
+
+
+def _notification_profile(request):
+    from budget.models import PocketUser
+
+    return PocketUser.objects.filter(auth_user=request.user).first() or PocketUser.objects.filter(
+        email=request.user.email
+    ).first()
+
+
+class NotificationMiddleware:
+    """Send a push after successful Flutter API writes."""
+
+    _SKIP_PATHS = {
+        "/api/v1/auth/login/",
+        "/api/v1/auth/register/",
+        "/api/v1/push/register/",
+        "/api/v1/push/unregister/",
+    }
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        if (
+            request.method != "POST"
+            or not request.path.startswith("/api/v1/")
+            or request.path in self._SKIP_PATHS
+            or response.status_code < 200
+            or response.status_code >= 300
+            or not getattr(request.user, "is_authenticated", False)
+        ):
+            return response
+
+        try:
+            payload = json.loads(response.content)
+            if isinstance(payload, dict) and payload.get("ok") is False:
+                return response
+        except (ValueError, TypeError):
+            pass
+
+        action = request.POST.get("action") or request.path.rstrip("/").split("/")[-1]
+        label = " ".join(action.replace("_", " ").split())
+        try:
+            from budget.services.push_service import send_push_to_user
+
+            pocket = _notification_profile(request)
+            if pocket is None:
+                return response
+            send_push_to_user(
+                pocket,
+                "PMMS update complete",
+                f"Your {label} action completed successfully.",
+                {"type": "account_action", "action": action},
+            )
+        except Exception:
+            logger.exception("Could not send action notification.")
+        return response
+
+
+class PushRegistrationNotificationMiddleware:
+    """Confirm sign-in once the authenticated device token is stored."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        if (
+            request.method != "POST"
+            or request.path != "/api/v1/push/register/"
+            or response.status_code < 200
+            or response.status_code >= 300
+            or not getattr(request.user, "is_authenticated", False)
+        ):
+            return response
+        try:
+            from budget.services.push_service import send_push_to_user
+
+            pocket = _notification_profile(request)
+            if pocket is None:
+                return response
+            send_push_to_user(
+                pocket,
+                "Sign-in successful",
+                "You are signed in to Pocket Money Management System.",
+                {"type": "welcome", "username": request.user.username},
+            )
+        except Exception:
+            logger.exception("Could not send sign-in notification.")
+        return response
 
 CACHE_KEY = "pmms_auto_emails_last_run"
 CACHE_TTL = 60 * 60 * 12  # 12 hours; date-specific keys reset at midnight

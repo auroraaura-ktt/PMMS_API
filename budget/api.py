@@ -44,7 +44,6 @@ from budget.services.email_service import (
     send_monthly_report_email,
     send_sub_balance_report_email,
 )
-from budget.services.push_service import send_push_to_user
 
 logger = logging.getLogger(__name__)
 
@@ -92,13 +91,6 @@ def login_api(request):
         return JsonResponse({"error": "Invalid username or password."}, status=400)
     login(request, user)
     pocket = _pocket_user(request)
-    if pocket is not None:
-        send_push_to_user(
-            pocket,
-            "Welcome back",
-            f"Hello {pocket.name}, you have successfully signed in.",
-            {"type": "welcome", "username": user.username},
-        )
     return JsonResponse({
         "ok": True,
         "user": {
@@ -117,13 +109,6 @@ def register_api(request):
     user = form.save()
     login(request, user)
     pocket = _pocket_user(request)
-    if pocket is not None:
-        send_push_to_user(
-            pocket,
-            "Welcome",
-            f"Hello {pocket.name}, your account is ready.",
-            {"type": "welcome", "username": user.username},
-        )
     return JsonResponse({
         "ok": True,
         "user": {
@@ -416,13 +401,6 @@ def dashboard_action(request):
             return JsonResponse({"error": "Main Balance not found."}, status=404)
         report = generate_monthly_report(month.pk, aggregate_same_month=False)
         sent = send_monthly_report_email(pocket.email, pocket.name, report)
-        if sent:
-            send_push_to_user(
-                pocket,
-                "Monthly report ready",
-                f"{month.month_label}: your monthly report is available.",
-                {"type": "monthly_report", "monthId": str(month.id)},
-            )
         return JsonResponse({"ok": sent})
 
     if action == "add_extra_money":
@@ -716,13 +694,6 @@ def sub_balance_action(request, sub_balance_id):
         return JsonResponse({"ok": True})
     if action == "finish":
         sent = send_sub_balance_report_email(sub)
-        if sent:
-            send_push_to_user(
-                pocket,
-                "Sub Balance report ready",
-                f"{sub.name}: your report is available.",
-                {"type": "sub_balance_report", "subBalanceId": str(sub.id)},
-            )
         return JsonResponse({"ok": sent})
     if action == "delete":
         sub.delete()
@@ -751,13 +722,6 @@ def report_action(request, month_id):
         return JsonResponse({"error": "Unsupported report action."}, status=400)
     report_data = generate_monthly_report(month.pk, aggregate_same_month=False)
     sent = send_monthly_report_email(pocket.email, pocket.name, report_data)
-    if sent:
-        send_push_to_user(
-            pocket,
-            "Monthly report ready",
-            f"{month.month_label}: your report is available.",
-            {"type": "monthly_report", "monthId": str(month.id)},
-        )
     return JsonResponse(
         {"ok": sent, "report": _json_report(report_data)}
     )
