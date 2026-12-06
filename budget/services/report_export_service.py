@@ -89,6 +89,7 @@ def build_monthly_report_dataset(main_balances):
                     ),
                     "transaction_count": sub_report.get("transaction_count", 0),
                     "balance_categories": sub_report.get("balance_categories", []),
+                    "categories": sub_report.get("categories", []),
                     "transactions": [
                         {
                             **transaction,

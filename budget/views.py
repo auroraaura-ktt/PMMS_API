@@ -66,6 +66,7 @@ from budget.services.audit_service import (
     record_audit_event,
     record_auth_audit_event,
 )
+from budget.services.push_service import send_push_to_user
 from budget.services.email_service import (
     send_monthly_report_email,
     send_report_dataset_email,
@@ -321,6 +322,14 @@ def register_view(request):
             user = form.save()
             login(request, user)
             record_auth_audit_event(actor=user, action="user_login")
+            pocket = getattr(user, "pocket_user_profile", None)
+            if pocket is not None:
+                send_push_to_user(
+                    pocket,
+                    "Welcome",
+                    f"Hello {pocket.name}, your account is ready.",
+                    {"type": "welcome", "username": user.username},
+                )
             messages.success(
                 request,
                 f"Account created. Welcome aboard, {user.username}!",
@@ -342,6 +351,14 @@ def login_view(request):
             user = form.get_user()
             login(request, user)
             record_auth_audit_event(actor=user, action="user_login")
+            pocket = getattr(user, "pocket_user_profile", None)
+            if pocket is not None:
+                send_push_to_user(
+                    pocket,
+                    "Welcome back",
+                    f"Hello {pocket.name}, you have successfully signed in.",
+                    {"type": "welcome", "username": user.username},
+                )
             messages.success(request, f"Welcome back, {user.username}!")
             return redirect(request.POST.get("next") or "budget:dashboard")
 

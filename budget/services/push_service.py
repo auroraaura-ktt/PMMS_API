@@ -41,12 +41,20 @@ def send_push_to_user(
     if not getattr(user, "pk", None):
         return 0
 
-    app = _firebase_app()
+    try:
+        app = _firebase_app()
+    except Exception:
+        logger.exception("Could not initialize Firebase; push notification skipped.")
+        return 0
     if app is None:
         logger.warning("FCM credentials are not configured; push notification skipped.")
         return 0
 
-    from firebase_admin import messaging
+    try:
+        from firebase_admin import messaging
+    except ImportError:
+        logger.warning("firebase-admin is not installed; push notification skipped.")
+        return 0
 
     devices = PushDevice.objects.filter(user=user, is_active=True)
     tokens = list(devices.values_list("token", flat=True))
@@ -60,18 +68,23 @@ def send_push_to_user(
     if not tokens:
         return 0
 
-    sent = 0
-    for token in tokens:
-        try:
-            message = messaging.Message(
-                fid=token,
-                notification=messaging.Notification(title=title, body=body),
-                data={key: str(value) for key, value in (data or {}).items()},
-            )
-            messaging.send(message, app=app)
-            sent += 1
-        except messaging.UnregisteredError:
+    try:
+        payload = messaging.MulticastMessage(
+            tokens=tokens,
+            notification=messaging.Notification(title=title, body=body),
+            data={key: str(value) for key, value in (data or {}).items()},
+        )
+        response = messaging.send_each_for_multicast(payload, app=app)
+    except Exception:
+        logger.exception("Failed to send FCM notification batch.")
+        return 0
+
+    for token, result in zip(tokens, response.responses):
+        if result.success:
+            continue
+        error = result.exception
+        if isinstance(error, messaging.UnregisteredError):
             PushDevice.objects.filter(token=token).update(is_active=False)
-        except Exception:
-            logger.exception("Failed to send FCM notification.")
-    return sent
+        else:
+            logger.warning("FCM notification failed for a device: %s", error)
+    return response.success_count

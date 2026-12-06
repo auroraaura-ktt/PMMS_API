@@ -280,17 +280,16 @@ def generate_monthly_report(
                     "name": category.name,
                     "budget_amount": to_mmk(category.estimated_amount),
                     "actual_amount": to_mmk(
-                        category.expenses.filter(
-                            sub_balance=row,
-                            budget_month_id__in=monthly_month_ids,
-                        ).aggregate(
-                            total=Sum(Abs(F("amount")))
-                        )["total"]
+                        actual_by_category.get(category.name, Decimal("0"))
                     ),
-                    "transaction_count": category.expenses.filter(
-                        sub_balance=row,
-                        budget_month_id__in=monthly_month_ids,
-                    ).count(),
+                    "difference": to_mmk(
+                        category.estimated_amount
+                        - actual_by_category.get(category.name, Decimal("0"))
+                    ),
+                    "transaction_count": sum(
+                        1 for expense in row_expenses
+                        if expense.category_id == category.id
+                    ),
                 }
                 for category in row.categories.all()
             ],

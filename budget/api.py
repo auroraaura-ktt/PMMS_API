@@ -92,6 +92,13 @@ def login_api(request):
         return JsonResponse({"error": "Invalid username or password."}, status=400)
     login(request, user)
     pocket = _pocket_user(request)
+    if pocket is not None:
+        send_push_to_user(
+            pocket,
+            "Welcome back",
+            f"Hello {pocket.name}, you have successfully signed in.",
+            {"type": "welcome", "username": user.username},
+        )
     return JsonResponse({
         "ok": True,
         "user": {
@@ -110,6 +117,13 @@ def register_api(request):
     user = form.save()
     login(request, user)
     pocket = _pocket_user(request)
+    if pocket is not None:
+        send_push_to_user(
+            pocket,
+            "Welcome",
+            f"Hello {pocket.name}, your account is ready.",
+            {"type": "welcome", "username": user.username},
+        )
     return JsonResponse({
         "ok": True,
         "user": {
