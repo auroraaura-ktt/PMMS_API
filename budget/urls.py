@@ -15,7 +15,6 @@ urlpatterns = [
     path("api/v1/auth/me/", api.me, name="api_me"),
     path("api/v1/push/register/", api.push_register, name="api_push_register"),
     path("api/v1/push/unregister/", api.push_unregister, name="api_push_unregister"),
-    path("api/v1/push/test/", api.push_test, name="api_push_test"),
     path("api/v1/profile/password/", api.password_action, name="api_password"),
     path("api/v1/dashboard/", api.dashboard, name="api_dashboard"),
     path("api/v1/dashboard/actions/", api.dashboard_action, name="api_dashboard_action"),

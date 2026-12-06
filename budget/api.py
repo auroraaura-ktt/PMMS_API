@@ -1,9 +1,6 @@
 from dataclasses import asdict, is_dataclass
 from functools import wraps
-import hmac
-import json
 import logging
-import os
 
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.forms import PasswordChangeForm
@@ -13,7 +10,6 @@ from django.db.models import F, Sum
 from django.http import HttpResponseNotAllowed, JsonResponse
 from django.middleware.csrf import get_token
 from django.views.decorators.csrf import ensure_csrf_cookie
-from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 from django.db.models.functions import Abs
 
@@ -78,45 +74,6 @@ def _errors(form):
 def _json_report(report):
     data = asdict(report) if is_dataclass(report) else report
     return data
-
-
-@csrf_exempt
-@require_POST
-def push_test(request):
-    """Send a single diagnostic FCM message using server-side credentials."""
-    expected_secret = os.getenv("PUSH_TEST_SECRET", "")
-    supplied_secret = request.headers.get("X-Push-Test-Secret", "")
-    if not expected_secret or not hmac.compare_digest(supplied_secret, expected_secret):
-        return JsonResponse({"error": "Unauthorized."}, status=401)
-
-    try:
-        payload = json.loads(request.body or b"{}")
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return JsonResponse({"error": "Request body must be valid JSON."}, status=400)
-    token = payload.get("token", "").strip() if isinstance(payload, dict) else ""
-    if not token:
-        return JsonResponse({"error": "FCM token is required."}, status=400)
-
-    try:
-        from firebase_admin import messaging
-        from budget.services.push_service import _firebase_app
-
-        app = _firebase_app()
-        if app is None:
-            return JsonResponse({"error": "Firebase credentials are not configured."}, status=503)
-        message = messaging.Message(
-            notification=messaging.Notification(
-                title="PMMS Test",
-                body="Firebase Admin SDK is working!",
-            ),
-            token=token,
-        )
-        response = messaging.send(message, app=app)
-    except Exception:
-        logger.exception("FCM diagnostic notification failed.")
-        return JsonResponse({"error": "Firebase could not send the notification."}, status=502)
-
-    return JsonResponse({"ok": True, "messageId": response})
 
 
 @ensure_csrf_cookie
