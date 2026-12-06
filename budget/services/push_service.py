@@ -39,6 +39,7 @@ def send_push_to_user(
     data: dict | None = None,
 ) -> int:
     if not getattr(user, "pk", None):
+        logger.warning("Push notification skipped: recipient has no saved profile.")
         return 0
 
     try:
@@ -66,6 +67,10 @@ def send_push_to_user(
                 .values_list("token", flat=True)
             )
     if not tokens:
+        logger.info(
+            "Push notification skipped: no active device tokens for profile %s.",
+            user.pk,
+        )
         return 0
 
     try:
@@ -87,4 +92,10 @@ def send_push_to_user(
             PushDevice.objects.filter(token=token).update(is_active=False)
         else:
             logger.warning("FCM notification failed for a device: %s", error)
+    logger.info(
+        "FCM notification delivery complete for profile %s: %s/%s accepted.",
+        user.pk,
+        response.success_count,
+        len(tokens),
+    )
     return response.success_count
