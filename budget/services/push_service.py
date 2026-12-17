@@ -75,7 +75,7 @@ def send_push_to_user(
 
     try:
         payload = messaging.MulticastMessage(
-            tokens=tokens,
+            fids=tokens,
             notification=messaging.Notification(title=title, body=body),
             data={key: str(value) for key, value in (data or {}).items()},
         )

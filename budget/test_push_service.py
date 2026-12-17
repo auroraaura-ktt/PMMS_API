@@ -43,7 +43,7 @@ class PushServiceTests(SimpleTestCase):
 
         message_args = messaging.MulticastMessage.call_args.kwargs
         self.assertEqual(sent, 1)
-        self.assertEqual(message_args["tokens"], ["registered-token"])
+        self.assertEqual(message_args["fids"], ["registered-token"])
         self.assertEqual(message_args["notification"], notification)
         self.assertEqual(message_args["data"], {"kind": "test"})
         messaging.send_each_for_multicast.assert_called_once_with(payload, app=app)
