@@ -27,13 +27,17 @@ def _notification_profile(request):
 
 
 class NotificationMiddleware:
-    """Send a push after successful Flutter API writes."""
+    """Send a push after successful API writes and browser form actions."""
 
     _SKIP_PATHS = {
         "/api/v1/auth/login/",
         "/api/v1/auth/register/",
         "/api/v1/push/register/",
         "/api/v1/push/unregister/",
+        "/login/",
+        "/register/",
+        "/logout/",
+        "/admin-login/",
     }
 
     def __init__(self, get_response):
@@ -41,24 +45,31 @@ class NotificationMiddleware:
 
     def __call__(self, request):
         response = self.get_response(request)
+        is_api_write = request.path.startswith("/api/v1/")
+        successful_response = (
+            200 <= response.status_code < 300
+            if is_api_write
+            else 300 <= response.status_code < 400
+        )
         if (
             request.method != "POST"
-            or not request.path.startswith("/api/v1/")
             or request.path in self._SKIP_PATHS
-            or response.status_code < 200
-            or response.status_code >= 300
+            or not successful_response
             or not getattr(request.user, "is_authenticated", False)
         ):
             return response
 
-        try:
-            payload = json.loads(response.content)
-            if isinstance(payload, dict) and payload.get("ok") is False:
-                return response
-        except (ValueError, TypeError):
-            pass
+        if is_api_write:
+            try:
+                payload = json.loads(response.content)
+                if isinstance(payload, dict) and payload.get("ok") is False:
+                    return response
+            except (ValueError, TypeError):
+                pass
 
-        action = request.POST.get("action") or request.path.rstrip("/").split("/")[-1]
+        action = request.POST.get("action")
+        if not action:
+            action = request.path.rstrip("/").split("/")[-1] or "update"
         label = " ".join(action.replace("_", " ").split())
         try:
             from budget.services.push_service import send_push_to_user
