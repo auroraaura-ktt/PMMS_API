@@ -1,6 +1,10 @@
 from dataclasses import asdict, is_dataclass
 from functools import wraps
 import logging
+import base64
+import json
+import secrets
+from datetime import timedelta
 
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.forms import PasswordChangeForm
@@ -8,10 +12,12 @@ from django.contrib.auth.models import User
 from django.core.mail import EmailMessage
 from django.db.models import F, Sum
 from django.http import HttpResponseNotAllowed, JsonResponse
+from django.conf import settings
 from django.middleware.csrf import get_token
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 from django.db.models.functions import Abs
+from django.utils import timezone
 
 from budget.forms import (
     BalanceForm,
@@ -35,6 +41,8 @@ from budget.models import (
     DailyExpense,
     InputBalance,
     PocketUser,
+    PasskeyCredential,
+    PasskeyRegistrationChallenge,
     PushDevice,
     SubBalance,
 )
@@ -55,6 +63,120 @@ def api_login_required(view):
             return JsonResponse({"error": "Authentication required."}, status=401)
         return view(request, *args, **kwargs)
     return wrapped
+
+
+def _webauthn():
+    try:
+        from webauthn import (  # type: ignore[import-not-found]
+            generate_registration_options,
+            options_to_json,
+            verify_registration_response,
+        )
+        from webauthn.helpers.structs import (  # type: ignore[import-not-found]
+            AuthenticatorSelectionCriteria,
+            PublicKeyCredentialDescriptor,
+            ResidentKeyRequirement,
+            AuthenticatorTransport,
+            UserVerificationRequirement,
+        )
+    except ImportError:
+        return None
+    return (generate_registration_options, options_to_json,
+            verify_registration_response, AuthenticatorSelectionCriteria,
+            PublicKeyCredentialDescriptor, ResidentKeyRequirement, AuthenticatorTransport,
+            UserVerificationRequirement)
+
+
+@api_login_required
+@require_GET
+def passkey_registration_options(request):
+    library = _webauthn()
+    if library is None:
+        return JsonResponse({"error": "Passkey support is not installed on the server."}, status=503)
+    generate, to_json, _, selection, resident, descriptor, transport, verification = library
+    challenge = secrets.token_bytes(32)
+    encoded_challenge = base64.urlsafe_b64encode(challenge).decode().rstrip("=")
+    PasskeyRegistrationChallenge.objects.update_or_create(
+        user=request.user,
+        defaults={"challenge": encoded_challenge, "expires_at": timezone.now() + timedelta(minutes=5)},
+    )
+    options = generate(
+        rp_id=settings.WEBAUTHN_RP_ID,
+        rp_name=settings.WEBAUTHN_RP_NAME,
+        user_id=str(request.user.pk).encode(),
+        challenge=challenge,
+        user_name=request.user.get_username(),
+        user_display_name=request.user.get_full_name() or request.user.get_username(),
+        authenticator_selection=selection(
+            resident_key=resident.REQUIRED,
+            user_verification=verification.REQUIRED,
+        ),
+        exclude_credentials=[descriptor(
+            id=base64.urlsafe_b64decode(item.credential_id + "=" * (-len(item.credential_id) % 4)),
+            transports=[transport(value) for value in item.transports if value in {entry.value for entry in transport}],
+        ) for item in PasskeyCredential.objects.filter(user=request.user)],
+    )
+    return JsonResponse(json.loads(to_json(options)))
+
+
+@api_login_required
+@require_POST
+def passkey_register(request):
+    library = _webauthn()
+    if library is None:
+        return JsonResponse({"error": "Passkey support is not installed on the server."}, status=503)
+    try:
+        body = json.loads(request.body or b"{}")
+        credential = body["credential"]
+        if isinstance(credential, str):
+            credential = json.loads(credential)
+        challenge_record = PasskeyRegistrationChallenge.objects.filter(user=request.user).first()
+        if challenge_record is None or challenge_record.expires_at <= timezone.now():
+            return JsonResponse({"error": "Registration expired. Start again."}, status=400)
+        verify = library[2]
+        expected = base64.urlsafe_b64decode(challenge_record.challenge + "=" * (-len(challenge_record.challenge) % 4))
+        verified = verify(
+            credential=json.dumps(credential),
+            expected_challenge=expected,
+            expected_rp_id=settings.WEBAUTHN_RP_ID,
+            expected_origin=settings.WEBAUTHN_ORIGIN,
+            require_user_verification=True,
+        )
+        raw_id = verified.credential_id
+        credential_id = base64.urlsafe_b64encode(raw_id).decode().rstrip("=")
+        PasskeyCredential.objects.update_or_create(
+            credential_id=credential_id,
+            defaults={
+                "user": request.user,
+                "public_key": verified.credential_public_key,
+                "sign_count": verified.sign_count,
+                "name": str(body.get("name", "Android passkey"))[:100],
+                "transports": body.get("transports", []),
+            },
+        )
+        challenge_record.delete()
+        return JsonResponse({"ok": True})
+    except Exception as exc:
+        logger.info("Passkey registration rejected: %s", exc)
+        return JsonResponse({"error": "Could not verify the passkey. Try again."}, status=400)
+
+
+@api_login_required
+@require_GET
+def passkeys(request):
+    return JsonResponse({"passkeys": [
+        {"id": item.pk, "createdAt": item.created_at.isoformat()}
+        for item in PasskeyCredential.objects.filter(user=request.user)
+    ]})
+
+
+@api_login_required
+@require_POST
+def passkey_delete(request, credential_pk):
+    deleted, _ = PasskeyCredential.objects.filter(user=request.user, pk=credential_pk).delete()
+    if not deleted:
+        return JsonResponse({"error": "Passkey not found."}, status=404)
+    return JsonResponse({"ok": True})
 
 
 def _pocket_user(request):

@@ -27,6 +27,11 @@ ALLOWED_HOSTS = [
 if ON_VERCEL:
     ALLOWED_HOSTS.append(".vercel.app")
 
+# WebAuthn relying-party identity for Android Credential Manager passkeys.
+WEBAUTHN_RP_ID = os.getenv("WEBAUTHN_RP_ID", "pmms-api-w6at.vercel.app")
+WEBAUTHN_RP_NAME = os.getenv("WEBAUTHN_RP_NAME", "Pocket Money Management System")
+WEBAUTHN_ORIGIN = os.getenv("WEBAUTHN_ORIGIN", f"https://{WEBAUTHN_RP_ID}")
+
 _local_flutter_origins = [
     "http://127.0.0.1:8082",
     "http://127.0.0.1:8083",

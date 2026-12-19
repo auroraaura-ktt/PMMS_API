@@ -42,6 +42,37 @@ class PushDevice(models.Model):
         ordering = ["-updated_at"]
 
 
+class PasskeyCredential(models.Model):
+    """Public WebAuthn credential data linked to a Django login account."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="passkey_credentials",
+    )
+    credential_id = models.CharField(max_length=1024, unique=True)
+    public_key = models.BinaryField()
+    sign_count = models.PositiveBigIntegerField(default=0)
+    name = models.CharField(max_length=100, default="Passkey")
+    transports = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+
+class PasskeyRegistrationChallenge(models.Model):
+    """Short-lived, one-time challenge persisted across serverless requests."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="passkey_registration_challenge",
+    )
+    challenge = models.CharField(max_length=128)
+    expires_at = models.DateTimeField()
+
+
 class Balance(models.Model):
     """A named sub-balance list a user creates to group their budget months."""
 
