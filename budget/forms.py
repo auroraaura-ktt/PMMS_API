@@ -805,6 +805,11 @@ class SubBalanceTransactionForm(forms.ModelForm):
         month = self.sub_balance.budget_month
         if category and category.sub_balance_id != self.sub_balance.id:
             self.add_error("category", "Select a category belonging to this Sub Balance.")
+        if expense_date and (expense_date.year, expense_date.month) != (month.year, month.month):
+            self.add_error(
+                "expense_date",
+                "Choose a date within the Sub-Balance's Main Balance month.",
+            )
         if amount is not None and amount <= 0:
             self.add_error("amount", "Transaction amount must be greater than zero.")
         return cleaned

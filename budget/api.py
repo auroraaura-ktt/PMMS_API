@@ -38,6 +38,8 @@ from budget.models import (
     Balance,
     BudgetCategory,
     BudgetMonth,
+    CategoryGroupFeedback,
+    CategoryGroupReview,
     DailyExpense,
     InputBalance,
     PocketUser,
@@ -52,6 +54,7 @@ from budget.services.email_service import (
     send_monthly_report_email,
     send_sub_balance_report_email,
 )
+from budget.services.how_much_service import build_how_much_analysis
 
 logger = logging.getLogger(__name__)
 
@@ -344,10 +347,141 @@ def dashboard(request):
             "report": {"total_actual_spent": str(expense_totals.get(month.pk, 0))},
         })
     return JsonResponse({
-        "user": {"name": pocket.name, "email": pocket.email, "username": request.user.username},
+        "user": {
+            "name": pocket.name,
+            "email": pocket.email,
+            "username": request.user.username,
+            "aiLearningEnabled": pocket.ai_learning_enabled,
+        },
         "balances": balances,
         "months": months,
     })
+
+
+@api_login_required
+@require_GET
+def how_much(request):
+    pocket = _pocket_user(request)
+    if pocket is None:
+        return JsonResponse({"error": "Pocket profile not found."}, status=404)
+    if request.user.is_staff:
+        return JsonResponse({"error": "Administrator access required."}, status=403)
+
+    months = BudgetMonth.objects.filter(user=pocket).select_related("balance")
+    year_value, month_value = request.GET.get("year"), request.GET.get("month")
+    if year_value is None or month_value is None:
+        latest = months.order_by("-year", "-month", "-created_at", "-id").first()
+        if latest is None:
+            return JsonResponse({
+                "groups": [], "totals": {}, "tabs": {},
+                "budgetReviewRows": [], "actualReviewRows": [],
+                "groupChoices": [], "balances": [], "aiLearningEnabled": pocket.ai_learning_enabled,
+            })
+        year, month_num = latest.year, latest.month
+    else:
+        try:
+            year, month_num = int(year_value), int(month_value)
+        except (TypeError, ValueError):
+            return JsonResponse({"error": "A valid year and month are required."}, status=400)
+        if year < 1 or not 1 <= month_num <= 12:
+            return JsonResponse({"error": "A valid year and month are required."}, status=400)
+
+    month_options = months.filter(year=year, month=month_num).order_by("name", "id")
+    balance_id = request.GET.get("main_balance_id", "all")
+    if balance_id != "all":
+        try:
+            balance_pk = int(balance_id)
+        except ValueError:
+            return JsonResponse({"error": "Invalid Main Balance identifier."}, status=400)
+        selected = month_options.filter(pk=balance_pk).first()
+        if selected is None:
+            return JsonResponse({"error": "Main Balance not found."}, status=404)
+        selected_months = [selected]
+    else:
+        selected_months = list(month_options)
+
+    result = build_how_much_analysis(pocket, selected_months)
+    result.update({
+        "year": year,
+        "month": month_num,
+        "monthLabel": f"{settings.MONTH_NAMES[month_num]} {year}",
+        "selectedBalanceId": balance_id,
+        "balances": [
+            {"id": item.pk, "name": item.name or item.month_label}
+            for item in month_options
+        ],
+        "aiLearningEnabled": pocket.ai_learning_enabled,
+    })
+    return JsonResponse(result)
+
+
+@api_login_required
+@require_POST
+def category_group_review_action(request):
+    pocket = _pocket_user(request)
+    if pocket is None:
+        return JsonResponse({"error": "Pocket profile not found."}, status=404)
+    if request.user.is_staff:
+        return JsonResponse({"error": "Administrator access required."}, status=403)
+    category_name = request.POST.get("category_name", "").strip()[:100]
+    side = request.POST.get("side", "")
+    decision = request.POST.get("decision", "")
+    group_name = request.POST.get("group_name", "").strip()[:100]
+    feedback_text = request.POST.get("feedback_text", "").strip()[:255]
+    if decision == "manual":
+        group_name = (request.POST.get("manual_group") or group_name).strip()[:100]
+    if (
+        not category_name
+        or side not in {"budget", "actual"}
+        or decision not in {"approved", "rejected", "manual"}
+        or (decision != "rejected" and not group_name)
+    ):
+        return JsonResponse({"error": "Choose a valid category review and group."}, status=400)
+
+    review = CategoryGroupReview.objects.filter(
+        user=pocket, side=side, category_name__iexact=category_name
+    ).first()
+    if review is None:
+        review = CategoryGroupReview(user=pocket, side=side, category_name=category_name)
+    review.decision = decision
+    review.group_name = group_name if decision != "rejected" else ""
+    review.feedback_text = feedback_text
+    review.save()
+
+    if decision in {"approved", "manual"} and pocket.ai_learning_enabled:
+        CategoryGroupFeedback.objects.filter(
+            user=pocket, side=side, category_name__iexact=category_name
+        ).delete()
+        CategoryGroupFeedback.objects.create(
+            user=pocket,
+            side=side,
+            category_name=category_name,
+            group_name=review.group_name,
+            confirmed_text=feedback_text,
+        )
+    return JsonResponse({"ok": True, "review": {
+        "categoryName": review.category_name,
+        "side": review.side,
+        "decision": review.decision,
+        "groupName": review.group_name,
+        "feedbackText": review.feedback_text,
+    }})
+
+
+@api_login_required
+@require_POST
+def ai_learning_action(request):
+    pocket = _pocket_user(request)
+    if pocket is None:
+        return JsonResponse({"error": "Pocket profile not found."}, status=404)
+    if request.user.is_staff:
+        return JsonResponse({"error": "Administrator access required."}, status=403)
+    enabled = request.POST.get("enabled", "").strip().lower()
+    if enabled not in {"true", "false", "1", "0", "on", "off"}:
+        return JsonResponse({"error": "Choose whether AI learning is enabled."}, status=400)
+    pocket.ai_learning_enabled = enabled in {"true", "1", "on"}
+    pocket.save(update_fields=["ai_learning_enabled"])
+    return JsonResponse({"ok": True, "aiLearningEnabled": pocket.ai_learning_enabled})
 
 
 @api_login_required

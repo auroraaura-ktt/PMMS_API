@@ -5,5 +5,6 @@ psycopg2-binary==2.9.10
 whitenoise==6.8.2
 reportlab==4.4.4
 openpyxl==3.1.5
+scikit-learn==1.6.1
 firebase-admin==7.5.0
 webauthn>=2.2,<3.0

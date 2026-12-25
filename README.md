@@ -10,6 +10,7 @@ A Django web app to track budget estimates vs actual daily spending, with defici
 - **Category Reports** — Compare budget vs actual for each category
 - **Monthly Summary** — Compare total spending against your total money (deficit/surplus)
 - **Email Reports** — Send the full report to the user's email
+- **How Much** — Group budget estimates and spending, review category suggestions, and optionally save confirmed examples for future AI training
 
 ## Quick Start
 
@@ -47,6 +48,8 @@ Set these environment variables in the Vercel project:
 - `ALLOWED_HOSTS` — Optional comma-separated custom domains.
 - `CSRF_TRUSTED_ORIGINS` — Optional comma-separated origins, for example `https://your-app.example.com`.
 - `SMTP_*` — Optional email configuration.
+- `PMMS_GROUPING_MODEL_PATH` — Optional path to a category-grouping model; defaults to the bundled `pmms_single_group_model_v15.joblib`.
+- `PMMS_GROUPING_CONFIDENCE_THRESHOLD` — Confidence required before a model suggestion is automatically grouped; defaults to `0.50`.
 
 Deploy from the repository root. Vercel uses `python manage.py collectstatic --noinput` to build static assets and routes requests to the Django WSGI application.
 
@@ -57,6 +60,10 @@ Deploy from the repository root. Vercel uses `python manage.py collectstatic --n
 3. **Dashboard → Daily Expenses** — Record spending each day under the correct category
 4. **Reports** — Select a budget month to view deficit/surplus per category and the full month
 5. **Email Report** — Click the email button on the reports page to send the report to the user
+
+## Flutter API additions
+
+The authenticated `/api/v1/how-much/` endpoint accepts `year`, `month`, and an optional `main_balance_id` (`all` by default). Category decisions are saved through `POST /api/v1/how-much/reviews/`; `POST /api/v1/how-much/learning/` controls the user's opt-in preference. These endpoints use the existing session-cookie and CSRF contract.
 
 ## Project Structure
 

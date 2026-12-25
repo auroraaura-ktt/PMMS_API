@@ -12,7 +12,7 @@ import logging
 from django.core.cache import cache
 from django.conf import settings
 from django.utils import timezone
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.utils.cache import patch_vary_headers
 
 logger = logging.getLogger(__name__)
@@ -149,6 +149,18 @@ class CredentialedCorsMiddleware:
             response["Access-Control-Allow-Headers"] = self.allowed_headers
             patch_vary_headers(response, ("Origin",))
         return response
+
+
+class ApiOnlyMiddleware:
+    """Keep the mobile Vercel deployment limited to API and static routes."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if request.path.startswith(("/api/", "/static/")):
+            return self.get_response(request)
+        return JsonResponse({"error": "Not found."}, status=404)
 FAILURE_RETRY_TTL = 5 * 60
 
 # Separate cache key for the two monthly report schedules (1st / 16th).

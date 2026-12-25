@@ -235,3 +235,15 @@ MONTH_NAMES = [
     "November",
     "December",
 ]
+
+_grouping_model_path = Path(
+    os.getenv("PMMS_GROUPING_MODEL_PATH", str(BASE_DIR / "pmms_single_group_model_v15.joblib"))
+)
+PMMS_GROUPING_MODEL_PATH = (
+    _grouping_model_path
+    if _grouping_model_path.is_absolute()
+    else BASE_DIR / _grouping_model_path
+)
+PMMS_GROUPING_CONFIDENCE_THRESHOLD = float(
+    os.getenv("PMMS_GROUPING_CONFIDENCE_THRESHOLD", "0.50")
+)

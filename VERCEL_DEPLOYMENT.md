@@ -17,6 +17,9 @@ environment (and Preview if previews will be used):
 | `SECRET_KEY` | A new, randomly generated Django secret. Do not commit it or put it in Flutter. |
 | `DATABASE_URL` | The existing website's durable PostgreSQL connection URL. This must be the same database, not a new database or SQLite file. |
 | `ALLOWED_HOSTS` | The API's exact production hostname, such as `pmms-mobile-api.vercel.app`; comma-separate any custom domains. |
+| `WEBAUTHN_RP_ID` | The exact API hostname used by the APK, without scheme or path (for example, `pmms-api-w6at.vercel.app`). |
+| `WEBAUTHN_RP_NAME` | `Pocket Money Management System`, or the name shown by Android Credential Manager. |
+| `WEBAUTHN_ORIGIN` | The exact HTTPS origin for that hostname, with no trailing slash (for example, `https://pmms-api-w6at.vercel.app`). |
 | `CSRF_TRUSTED_ORIGINS` | Only needed for browser-based clients; comma-separated full `https://` origins that actually call the API. Leave empty for native Android only. |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | Optional. The Firebase service-account JSON for Android push notifications; set it as a protected Vercel environment variable, never commit it. |
 
@@ -29,6 +32,13 @@ Push notifications require `FIREBASE_SERVICE_ACCOUNT_JSON` to be configured
 with credentials for the same Firebase project as the Android app. Without
 these credentials, the API records device tokens but skips sending pushes.
 Local development can continue to use `FIREBASE_CREDENTIALS_FILE`.
+
+Passkey creation requires the `webauthn` package and matching relying-party
+settings. `WEBAUTHN_RP_ID` must match the API hostname in the APK's
+`PMMS_API_BASE_URL`, and `WEBAUTHN_ORIGIN` must be that hostname's HTTPS origin.
+Set these variables on the Vercel API project itself; the repository's local
+`.env` file is not uploaded to Vercel. The defaults target
+`pmms-api-w6at.vercel.app`.
 
 `config.vercel_settings` fails startup unless a secret key, explicit host, and
 PostgreSQL URL are configured. It does not use or copy the repository's local

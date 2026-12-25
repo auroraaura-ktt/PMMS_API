@@ -1,0 +1,428 @@
+{
+  "dataset_name": "PMMS by K - Myanmar Public Holidays",
+  "version": "1.0.0",
+  "country_code": "MM",
+  "country_name_en": "Myanmar",
+  "country_name_mm": "မြန်မာ",
+  "timezone": "Asia/Yangon",
+  "coverage_years": [
+    2026,
+    2027
+  ],
+  "generated_on": "2026-12-25",
+  "language_fields": [
+    "name_en",
+    "name_mm"
+  ],
+  "date_format": "YYYY-MM-DD",
+  "notes": [
+    "One record represents a holiday or continuous holiday period. start_date and end_date are inclusive.",
+    "2026 dates are based primarily on the Myanmar Ministry of Foreign Affairs public-holidays page.",
+    "Some 2026 sources disagree on dates and periods. Verify against the latest government announcement before production use.",
+    "2027 dated entries are based on a report published 2026-10-31 that says the dates were announced in the State Gazette. Cross-check with the Gazette or a current government notice before treating them as final.",
+    "Eid al-Adha and Deepavali are included as pending 2027 events because their dates were to be announced separately.",
+    "This dataset covers public holidays only; it is not a complete Myanmar lunar calendar.",
+    "Do not schedule notifications for records with status 'pending_date'."
+  ],
+  "sources": [
+    {
+      "year": 2026,
+      "publisher": "Ministry of Foreign Affairs, Myanmar",
+      "url": "https://www.mofa.gov.mm/about-myanmar/public-holidays/",
+      "basis": "Public Holidays in 2026"
+    },
+    {
+      "year": 2027,
+      "publisher": "Eleven Media Group",
+      "url": "https://elevenmyanmar.com/news/myanmar-to-have-34-public-holidays-in-2027-including-nine-day-thingyan-break?language=en",
+      "published": "2026-10-31",
+      "basis": "Report says the 2027 public holidays were announced in the State Gazette"
+    },
+    {
+      "year": 2027,
+      "publisher": "Myanmar Companies Online (DICA)",
+      "url": "https://myco.dica.gov.mm/public/Holidays.aspx",
+      "basis": "Business calendar cross-check; some differences from the State-Gazette announcement report"
+    }
+  ],
+  "holidays": [
+    {
+      "id": "mm-2026-new-year",
+      "year": 2026,
+      "start_date": "2026-01-01",
+      "end_date": "2026-01-01",
+      "name_en": "New Year's Day",
+      "name_mm": "နှစ်သစ်ကူးနေ့",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026
+    },
+    {
+      "id": "mm-2026-independence",
+      "year": 2026,
+      "start_date": "2026-01-04",
+      "end_date": "2026-01-04",
+      "name_en": "Independence Day",
+      "name_mm": "လွတ်လပ်ရေးနေ့",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026
+    },
+    {
+      "id": "mm-2026-union",
+      "year": 2026,
+      "start_date": "2026-02-12",
+      "end_date": "2026-02-12",
+      "name_en": "Union Day",
+      "name_mm": "ပြည်ထောင်စုနေ့",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026
+    },
+    {
+      "id": "mm-2026-peasants",
+      "year": 2026,
+      "start_date": "2026-03-02",
+      "end_date": "2026-03-02",
+      "name_en": "Peasants' Day",
+      "name_mm": "တောင်သူလယ်သမားနေ့",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026
+    },
+    {
+      "id": "mm-2026-armed-forces",
+      "year": 2026,
+      "start_date": "2026-03-27",
+      "end_date": "2026-03-27",
+      "name_en": "Armed Forces Day",
+      "name_mm": "တပ်မတော်နေ့",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026
+    },
+    {
+      "id": "mm-2026-thingyan",
+      "year": 2026,
+      "start_date": "2026-04-11",
+      "end_date": "2026-04-19",
+      "name_en": "Maha Thingyan (Water Festival) Holidays",
+      "name_mm": "မဟာသင်္ကြန် အားလပ်ရက်များ",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026
+    },
+    {
+      "id": "mm-2026-labour",
+      "year": 2026,
+      "start_date": "2026-05-01",
+      "end_date": "2026-05-01",
+      "name_en": "Labour Day",
+      "name_mm": "အလုပ်သမားနေ့",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026
+    },
+    {
+      "id": "mm-2026-kasong",
+      "year": 2026,
+      "start_date": "2026-05-30",
+      "end_date": "2026-05-30",
+      "name_en": "Full Moon Day of Kasong",
+      "name_mm": "ကဆုန်လပြည့်နေ့",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026,
+      "data_quality_note": "Date differs from some other 2026 calendars; verify latest official notice."
+    },
+    {
+      "id": "mm-2026-martyrs",
+      "year": 2026,
+      "start_date": "2026-07-19",
+      "end_date": "2026-07-19",
+      "name_en": "Martyrs' Day",
+      "name_mm": "အာဇာနည်နေ့",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026
+    },
+    {
+      "id": "mm-2026-waso",
+      "year": 2026,
+      "start_date": "2026-07-29",
+      "end_date": "2026-07-29",
+      "name_en": "Full Moon Day of Waso (Beginning of Buddhist Lent)",
+      "name_mm": "ဝါဆိုလပြည့်နေ့ (ဝါတွင်းစ)",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026
+    },
+    {
+      "id": "mm-2026-thadingyut",
+      "year": 2026,
+      "start_date": "2026-10-25",
+      "end_date": "2026-10-27",
+      "name_en": "Full Moon Day of Thadingyut Holidays",
+      "name_mm": "သီတင်းကျွတ်လပြည့် အားလပ်ရက်များ",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026
+    },
+    {
+      "id": "mm-2026-tazaungmon",
+      "year": 2026,
+      "start_date": "2026-11-23",
+      "end_date": "2026-11-24",
+      "name_en": "Full Moon Day of Tazaungmone Holidays",
+      "name_mm": "တန်ဆောင်တိုင်လပြည့် အားလပ်ရက်များ",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026
+    },
+    {
+      "id": "mm-2026-national",
+      "year": 2026,
+      "start_date": "2026-12-04",
+      "end_date": "2026-12-04",
+      "name_en": "National Day",
+      "name_mm": "အမျိုးသားနေ့",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026
+    },
+    {
+      "id": "mm-2026-christmas",
+      "year": 2026,
+      "start_date": "2026-12-25",
+      "end_date": "2026-12-25",
+      "name_en": "Christmas Day",
+      "name_mm": "ခရစ္စမတ်နေ့",
+      "status": "published",
+      "category": "public_holiday",
+      "source_year": 2026
+    },
+    {
+      "id": "mm-2027-new-year",
+      "year": 2027,
+      "start_date": "2027-01-01",
+      "end_date": "2027-01-01",
+      "name_en": "International New Year's Day",
+      "name_mm": "အပြည်ပြည်ဆိုင်ရာ နှစ်သစ်ကူးနေ့",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-independence",
+      "year": 2027,
+      "start_date": "2027-01-04",
+      "end_date": "2027-01-04",
+      "name_en": "Independence Day",
+      "name_mm": "လွတ်လပ်ရေးနေ့",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-kayin-jan",
+      "year": 2027,
+      "start_date": "2027-01-08",
+      "end_date": "2027-01-08",
+      "name_en": "Kayin New Year",
+      "name_mm": "ကရင်နှစ်သစ်ကူးနေ့",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-chinese-new-year",
+      "year": 2027,
+      "start_date": "2027-02-07",
+      "end_date": "2027-02-07",
+      "name_en": "Chinese New Year",
+      "name_mm": "တရုတ်နှစ်သစ်ကူးနေ့",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-union",
+      "year": 2027,
+      "start_date": "2027-02-12",
+      "end_date": "2027-02-12",
+      "name_en": "Union Day",
+      "name_mm": "ပြည်ထောင်စုနေ့",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-peasants",
+      "year": 2027,
+      "start_date": "2027-03-01",
+      "end_date": "2027-03-02",
+      "name_en": "Peasants' Day Holidays",
+      "name_mm": "တောင်သူလယ်သမားနေ့ အားလပ်ရက်များ",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-tabaung",
+      "year": 2027,
+      "start_date": "2027-03-22",
+      "end_date": "2027-03-22",
+      "name_en": "Full Moon Day of Tabaung",
+      "name_mm": "တပေါင်းလပြည့်နေ့",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-armed-forces",
+      "year": 2027,
+      "start_date": "2027-03-27",
+      "end_date": "2027-03-27",
+      "name_en": "Armed Forces Day",
+      "name_mm": "တပ်မတော်နေ့",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-thingyan",
+      "year": 2027,
+      "start_date": "2027-04-10",
+      "end_date": "2027-04-18",
+      "name_en": "Maha Thingyan (Water Festival) Holidays",
+      "name_mm": "မဟာသင်္ကြန် အားလပ်ရက်များ",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-labour",
+      "year": 2027,
+      "start_date": "2027-05-01",
+      "end_date": "2027-05-01",
+      "name_en": "Labour Day",
+      "name_mm": "အလုပ်သမားနေ့",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-kasong",
+      "year": 2027,
+      "start_date": "2027-05-20",
+      "end_date": "2027-05-21",
+      "name_en": "Full Moon Day of Kasong Holidays",
+      "name_mm": "ကဆုန်လပြည့် အားလပ်ရက်များ",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-waso",
+      "year": 2027,
+      "start_date": "2027-07-18",
+      "end_date": "2027-07-18",
+      "name_en": "Full Moon Day of Waso",
+      "name_mm": "ဝါဆိုလပြည့်နေ့",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-martyrs",
+      "year": 2027,
+      "start_date": "2027-07-19",
+      "end_date": "2027-07-19",
+      "name_en": "Martyrs' Day",
+      "name_mm": "အာဇာနည်နေ့",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-thadingyut",
+      "year": 2027,
+      "start_date": "2027-10-14",
+      "end_date": "2027-10-16",
+      "name_en": "Full Moon Day of Thadingyut Holidays",
+      "name_mm": "သီတင်းကျွတ်လပြည့် အားလပ်ရက်များ",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-tazaungmon",
+      "year": 2027,
+      "start_date": "2027-11-12",
+      "end_date": "2027-11-13",
+      "name_en": "Full Moon Day of Tazaungmone Holidays",
+      "name_mm": "တန်ဆောင်တိုင်လပြည့် အားလပ်ရက်များ",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-national",
+      "year": 2027,
+      "start_date": "2027-11-22",
+      "end_date": "2027-11-23",
+      "name_en": "National Victory Day / National Day Holidays",
+      "name_mm": "အမျိုးသားအောင်ပွဲနေ့ / အမျိုးသားနေ့ အားလပ်ရက်များ",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027,
+      "data_quality_note": "Some calendars list National Day as 2027-11-25; verify against the official Gazette before production scheduling."
+    },
+    {
+      "id": "mm-2027-christmas",
+      "year": 2027,
+      "start_date": "2027-12-25",
+      "end_date": "2027-12-25",
+      "name_en": "Christmas Day",
+      "name_mm": "ခရစ္စမတ်နေ့",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-kayin-dec",
+      "year": 2027,
+      "start_date": "2027-12-27",
+      "end_date": "2027-12-28",
+      "name_en": "Kayin New Year Holidays",
+      "name_mm": "ကရင်နှစ်သစ်ကူး အားလပ်ရက်များ",
+      "status": "reported_announced",
+      "category": "public_holiday",
+      "source_year": 2027
+    },
+    {
+      "id": "mm-2027-eid",
+      "year": 2027,
+      "start_date": null,
+      "end_date": null,
+      "name_en": "Eid al-Adha",
+      "name_mm": "အိဒ်အလ်အဿ်ဟာ (ကုရ်ဘာနီအီးဒ်)",
+      "status": "pending_date",
+      "category": "public_holiday",
+      "source_year": 2027,
+      "data_quality_note": "Date to be announced separately; do not schedule until confirmed."
+    },
+    {
+      "id": "mm-2027-deepavali",
+      "year": 2027,
+      "start_date": null,
+      "end_date": null,
+      "name_en": "Deepavali",
+      "name_mm": "ဒီပါဝလီနေ့",
+      "status": "pending_date",
+      "category": "public_holiday",
+      "source_year": 2027,
+      "data_quality_note": "Date to be announced separately; do not schedule until confirmed."
+    }
+  ]
+}
