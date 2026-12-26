@@ -1,21 +1,8 @@
 {
-  "version": 2,
-  "builds": [
-    {
-      "src": "config/vercel_wsgi.py",
-      "use": "@vercel/python",
-      "config": {
-        "includeFiles": [
-          "pmms_single_group_model_v15.joblib",
-          "grouping_training.csv"
-        ]
-      }
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "config/vercel_wsgi.py": {
+      "includeFiles": "{pmms_single_group_model_v15.joblib,grouping_training.csv}"
     }
-  ],
-  "routes": [
-    {
-      "src": "/(.*)",
-      "dest": "config/vercel_wsgi.py"
-    }
-  ]
+  }
 }

@@ -54,12 +54,10 @@ scheduler, so creating a second Vercel deployment does not create a second
 scheduler against the shared records. The existing website retains its current
 scheduler.
 
-Native Flutter writes include Django's CSRF token header but do not send a
-browser `Origin` or `Referer`. The shared settings supply the request's own
-origin only for a token-bearing API write with neither browser header. Django
-still validates the CSRF cookie/header token; any supplied browser origin is
-checked normally. This does not enable CORS. The behavior applies to both the
-website and API-only deployment settings.
+Native Flutter requests send the API origin as `Referer` on HTTPS and include
+the CSRF cookie and `X-CSRFToken` header. Django validates those values for
+login and other writes. The native app does not need CORS; browser clients
+still need same-origin access or a separately configured browser origin.
 
 ## Vercel project setup
 
@@ -71,13 +69,12 @@ website and API-only deployment settings.
    Django and its package metadata are at the repository root.
 3. Use the Python runtime configured in the repository. Do not add a separate
    build command or output directory. Vercel installs dependencies from
-   `requirements.txt` and routes requests to `config.vercel_wsgi:application`.
-   That entrypoint sets `DJANGO_SETTINGS_MODULE=config.vercel_settings` before
-   Django initializes, avoiding website settings during API startup.
+   `requirements.txt` and loads `config.vercel_wsgi:application` as the Django
+   function. That entrypoint forces
+   `DJANGO_SETTINGS_MODULE=config.vercel_settings` before Django initializes,
+   avoiding website settings during API startup.
 4. Add and verify the required environment variables above before deploying.
-   In the API Vercel project's Production (and Preview, if used) environment,
-   set `DJANGO_SETTINGS_MODULE=config.vercel_settings`. This must not be set on
-   the website project.
+   Configure them on the API Vercel project only, not on the website project.
 5. Deploy to a preview first. Verify the API with HTTPS requests before
    promoting a production deployment or configuring Flutter.
 
@@ -117,12 +114,13 @@ migrations against production merely to test deployment. The existing database
 must already have the required PMMS migrations applied.
 
 The configured API URL supplied for Flutter is
-`https://pmms-api-w6at.vercel.app/`. A live unauthenticated smoke check returned
-HTTP 200 JSON from `/api/v1/csrf/` and HTTP 401 from `/api/v1/auth/me/`, as
-expected. This verifies those public/unauthenticated routes only; it does not
-verify login, account permissions, financial writes, or database consistency.
-Before relying on the service for production financial data, test those flows
-with a dedicated test account and a safe test dataset.
+`https://pmms-api-w6at.vercel.app/`. The latest live check returned HTTP 500
+with Vercel error `FUNCTION_INVOCATION_FAILED` from `/`, `/api/v1/csrf/`, and
+`/api/v1/auth/me/`. This means the deployed function fails before Django can
+route the request; it does not indicate invalid login credentials. The local
+repository has no linked Vercel project, so inspect the Production function
+runtime logs to identify the exact exception and redeploy this checkout before
+testing login with a dedicated account.
 
 If the API hostname returns HTTP 500 even for `/` or `/api/v1/csrf/`, the
 failure occurs before the login handler and usually indicates a failed Vercel
@@ -131,9 +129,9 @@ the deployed project uses this repository root (not the nested historical
 `Updated API 2` folder), that the latest deployment completed successfully,
 and that Production has a strong `SECRET_KEY`, a PostgreSQL `DATABASE_URL`,
 and an explicit `ALLOWED_HOSTS`. `config.vercel_wsgi:application` selects the
-API-only settings itself. Check the function logs for the startup exception. Redeploy
-after changing environment variables; an APK rebuild cannot repair a server
-that returns 500 before routing requests.
+API-only settings itself. Check the function logs for the startup exception.
+Redeploy after changing environment variables; an APK rebuild cannot repair a
+server that returns 500 before routing requests.
 
 For any additional preview deployment, test at least:
 

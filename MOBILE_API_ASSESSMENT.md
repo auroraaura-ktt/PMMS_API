@@ -89,17 +89,16 @@ The tested client source has one pre-existing worktree change in
 | Check | Result |
 |---|---|
 | `python manage.py check` | Passed; no system-check issues |
-| `python manage.py test budget.test_api --verbosity 2` | Passed; 7 API tests |
-| `python manage.py test --verbosity 1` | Passed; 121 Django tests |
-| API test coverage observed | CSRF seed, login/session dashboard, anonymous 401, foreign-owner month 404, sub-balance response, CSRF rejection, valid and invalid dashboard writes, and staff-only admin behavior |
+| API authentication and middleware tests | Passed; 8 focused tests cover login session creation, invalid credentials, CSRF rejection, API-only routing, and notification middleware |
+| `python manage.py test --verbosity 1` | Passed; 168 Django tests |
 | Flutter `flutter test` / `flutter analyze` | Not run: Flutter executable is unavailable in this environment |
-| Live HTTP tests against a deployment | Not run: no deployed API URL is discoverable in the checkout |
+| Live HTTP smoke check | `/`, `/api/v1/csrf/`, and `/api/v1/auth/me/` all return Vercel `500 FUNCTION_INVOCATION_FAILED` |
 
-These are local Django test-client/test-suite results, not evidence that any
-remote Vercel deployment is working. There is no `vercel.json` or other Vercel
-project configuration in the repository tree, and no existing production API
-URL was found in the inspected source/docs. Consequently no live status codes,
-login behavior, or JSON payloads can be asserted for a deployed endpoint.
+These are local Django test-client results, not evidence that a remote Vercel
+deployment is working. This checkout has Vercel configuration and a configured
+API URL, but no linked Vercel project or CLI. Live requests to the API hostname
+currently return Vercel `500 FUNCTION_INVOCATION_FAILED` before Django can
+route any endpoint.
 
 ## Database and separate-deployment risk
 
@@ -186,16 +185,14 @@ also prevents the mobile deployment from running website views and the
 request-triggered email scheduler. The website's default settings remain
 unchanged apart from the static collection directory needed for Vercel builds.
 
-The native Flutter client sends the CSRF token header but does not send a
-browser `Origin`/`Referer`. A Vercel-only middleware supplies the request's
-own HTTPS origin for token-bearing API writes only when both browser headers
-are absent. HTTPS tests confirm missing/invalid tokens and foreign origins are
-still rejected.
+The native Flutter client sends the API `Referer`, CSRF cookie, and CSRF token
+header on HTTPS writes. Direct tests under the API-only settings confirm a
+valid login creates a session, invalid credentials return 400, and a missing
+CSRF token returns 403.
 
-Local checks with temporary, non-production environment values passed:
-Vercel-profile `manage.py check`, API route smoke tests, static collection,
-and all seven existing API tests. `manage.py check --deploy` reported that HSTS
-is not enabled; decide HSTS only after verifying that all deployment domains
-are permanently HTTPS and under project control. No Vercel CLI, linked project,
-production environment variables, production database URL, or live HTTP
-endpoint was available here, so no successful Vercel deployment is claimed.
+Local API startup and route smoke checks passed with temporary, non-production
+environment values. Startup fails with `ImproperlyConfigured` when required
+`SECRET_KEY`, `DATABASE_URL`, or `ALLOWED_HOSTS` values are absent; missing
+Production Vercel variables are a likely cause of the live function crash, but
+the exact exception must be confirmed in Vercel runtime logs. No linked project
+or Vercel CLI is available here, so no remote deployment was performed.

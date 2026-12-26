@@ -39,19 +39,24 @@ Open **http://127.0.0.1:8000/** in your browser.
 
 ## Vercel Deployment
 
-The project includes `vercel.json` and a serverless Django entrypoint at `api/index.py`.
+The project includes `vercel.json`, a dedicated API-only WSGI entrypoint at
+`config/vercel_wsgi.py`, and the production settings profile
+`config.vercel_settings`.
 
 Set these environment variables in the Vercel project:
 
 - `SECRET_KEY` — A strong random production secret.
 - `DATABASE_URL` — A hosted PostgreSQL connection URL. SQLite is only a temporary local fallback on Vercel.
-- `ALLOWED_HOSTS` — Optional comma-separated custom domains.
+- `ALLOWED_HOSTS` — Required comma-separated API hostnames.
 - `CSRF_TRUSTED_ORIGINS` — Optional comma-separated origins, for example `https://your-app.example.com`.
 - `SMTP_*` — Optional email configuration.
 - `PMMS_GROUPING_MODEL_PATH` — Optional path to a category-grouping model; defaults to the bundled `pmms_single_group_model_v15.joblib`.
 - `PMMS_GROUPING_CONFIDENCE_THRESHOLD` — Confidence required before a model suggestion is automatically grouped; defaults to `0.50`.
 
-Deploy from the repository root. Vercel uses `python manage.py collectstatic --noinput` to build static assets and routes requests to the Django WSGI application.
+Deploy from the repository root. Vercel loads the Django function declared in
+`pyproject.toml`; `config/vercel_wsgi.py` selects the API-only settings before
+Django starts. Vercel environment variables are required at runtime and are
+not supplied by the local `.env` file.
 
 ## Usage Flow
 
