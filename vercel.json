@@ -1,8 +1,8 @@
 {
-  "buildCommand": "python manage.py collectstatic --noinput",
+  "version": 2,
   "builds": [
     {
-      "src": "api/index.py",
+      "src": "config/vercel_wsgi.py",
       "use": "@vercel/python",
       "config": {
         "includeFiles": [
@@ -15,7 +15,7 @@
   "routes": [
     {
       "src": "/(.*)",
-      "dest": "api/index.py"
+      "dest": "config/vercel_wsgi.py"
     }
   ]
 }

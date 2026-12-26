@@ -16,4 +16,4 @@ dependencies = [
 ]
 
 [tool.vercel]
-entrypoint = "config.wsgi:application"
+entrypoint = "config.vercel_wsgi:application"

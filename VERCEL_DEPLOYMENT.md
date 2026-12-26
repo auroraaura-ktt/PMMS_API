@@ -3,7 +3,7 @@
 The Django API is part of the existing project; it is not an independent
 `api/` source folder. Deploy this repository as a **new Vercel project** with
 the repository root as its Root Directory. The root `pyproject.toml` identifies
-the WSGI entrypoint. The Vercel-only settings serve the existing `/api/`
+a dedicated API-only WSGI entrypoint. The Vercel-only settings serve the existing `/api/`
 routes, while returning JSON 404s for website pages. The existing website's
 project and default Django settings are unchanged.
 
@@ -41,7 +41,10 @@ Set these variables on the Vercel API project itself; the repository's local
 `pmms-api-w6at.vercel.app`.
 
 `config.vercel_settings` fails startup unless a secret key, explicit host, and
-PostgreSQL URL are configured. It does not use or copy the repository's local
+PostgreSQL URL are configured. It enforces HTTPS redirects and secure session
+and CSRF cookies. HSTS is disabled by default; enable it with
+`SECURE_HSTS_SECONDS` only after confirming the API hostname is permanently
+HTTPS. It does not use or copy the repository's local
 SQLite database. Before setting `DATABASE_URL`, verify it is the same database
 used by the existing website. No production connection string is included in
 this repository.
@@ -66,10 +69,11 @@ website and API-only deployment settings.
    `manage.py`, `requirements.txt`, and `pyproject.toml`). Do not select
    `budget/`, `config/`, or the Flutter directory as the Vercel Root Directory:
    Django and its package metadata are at the repository root.
-3. Use the Django framework preset/automatic detection. Do not add a separate
-   build command or output directory. Vercel detects `manage.py`, installs
-   `requirements.txt`, uses `config.wsgi:application`, and collects Django
-   static files when `STATIC_ROOT` is configured.
+3. Use the Python runtime configured in the repository. Do not add a separate
+   build command or output directory. Vercel installs dependencies from
+   `requirements.txt` and routes requests to `config.vercel_wsgi:application`.
+   That entrypoint sets `DJANGO_SETTINGS_MODULE=config.vercel_settings` before
+   Django initializes, avoiding website settings during API startup.
 4. Add and verify the required environment variables above before deploying.
    In the API Vercel project's Production (and Preview, if used) environment,
    set `DJANGO_SETTINGS_MODULE=config.vercel_settings`. This must not be set on
@@ -83,17 +87,10 @@ app, Django project settings, forms, templates, services, and migrations.
 scripts, and other non-runtime assets from the deployment bundle.
 
 Both `requirements.txt` and `[project].dependencies` in `pyproject.toml` list
-the runtime packages. The project metadata makes Django available to Vercel's
-Python/Django settings-discovery step, which inspects `manage.py`; relying only
-on the later function dependency installation can fail with
-`DJANGO_SETTINGS_FAILED` / `No module named 'django'`.
-
-If that error persists after committing and redeploying these files, confirm
-that the Vercel deployment commit contains both the Django dependency
-declarations and that the project's Root Directory is the repository root.
-Check the install/build logs for a dependency installation failure before
-changing Python code. A Vercel environment variable alone cannot install
-Django into the settings-discovery interpreter.
+the runtime packages. If startup fails after redeploying, confirm the
+deployment commit contains both dependency declarations and that the project's
+Root Directory is the repository root. Check Vercel install and function logs
+for dependency or startup tracebacks.
 
 ## Safe pre-deployment checks
 
@@ -126,6 +123,17 @@ expected. This verifies those public/unauthenticated routes only; it does not
 verify login, account permissions, financial writes, or database consistency.
 Before relying on the service for production financial data, test those flows
 with a dedicated test account and a safe test dataset.
+
+If the API hostname returns HTTP 500 even for `/` or `/api/v1/csrf/`, the
+failure occurs before the login handler and usually indicates a failed Vercel
+function build/startup or missing project environment variables. Confirm that
+the deployed project uses this repository root (not the nested historical
+`Updated API 2` folder), that the latest deployment completed successfully,
+and that Production has a strong `SECRET_KEY`, a PostgreSQL `DATABASE_URL`,
+and an explicit `ALLOWED_HOSTS`. `config.vercel_wsgi:application` selects the
+API-only settings itself. Check the function logs for the startup exception. Redeploy
+after changing environment variables; an APK rebuild cannot repair a server
+that returns 500 before routing requests.
 
 For any additional preview deployment, test at least:
 

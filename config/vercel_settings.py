@@ -34,6 +34,10 @@ from .settings import *  # noqa: F403
 
 
 DEBUG = False
+SECURE_SSL_REDIRECT = True
+SESSION_COOKIE_SECURE = True
+CSRF_COOKIE_SECURE = True
+SECURE_HSTS_SECONDS = int(os.getenv("SECURE_HSTS_SECONDS", "0"))
 MIDDLEWARE = [
     middleware
     for middleware in MIDDLEWARE  # noqa: F405
