@@ -109,3 +109,17 @@ class MobileApiAuthenticationTests(TestCase):
             first_record.challenge,
         )
 
+    def test_asset_links_accept_current_and_previous_release_signing_keys(self):
+        response = self.client.get("/.well-known/assetlinks.json")
+
+        self.assertEqual(response.status_code, 200)
+        fingerprints = response.json()[0]["target"]["sha256_cert_fingerprints"]
+        self.assertIn(
+            "67:9C:1F:C0:BA:4A:76:A2:AA:CF:13:4D:FA:78:42:B7:93:3D:51:F8:10:2B:5A:EA:8C:EE:AE:AC:E3:49:46:33",
+            fingerprints,
+        )
+        self.assertIn(
+            "4F:4D:6F:8F:17:FB:F4:BB:13:30:61:CC:7E:4E:6E:21:E9:FA:D6:20:ED:AF:F3:C9:5E:DB:69:2B:B2:57:1D:7D",
+            fingerprints,
+        )
+

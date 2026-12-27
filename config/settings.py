@@ -32,14 +32,23 @@ WEBAUTHN_RP_ID = os.getenv("WEBAUTHN_RP_ID", "pmms-api-w6at.vercel.app")
 WEBAUTHN_RP_NAME = os.getenv("WEBAUTHN_RP_NAME", "Pocket Money Management System")
 WEBAUTHN_ORIGIN = os.getenv("WEBAUTHN_ORIGIN", f"https://{WEBAUTHN_RP_ID}")
 ANDROID_PACKAGE_NAME = os.getenv("ANDROID_PACKAGE_NAME", "com.example.flutter_application_1")
-WEBAUTHN_ANDROID_SHA256 = [
+_default_webauthn_android_sha256 = [
+    # Stable developer debug key used by current builds.
+    "67:9C:1F:C0:BA:4A:76:A2:AA:CF:13:4D:FA:78:42:B7:93:3D:51:F8:10:2B:5A:EA:8C:EE:AE:AC:E3:49:46:33",
+    # Previous release APK was signed by an isolated build key. Keep it
+    # accepted so existing installs can register passkeys and update in place.
+    "4F:4D:6F:8F:17:FB:F4:BB:13:30:61:CC:7E:4E:6E:21:E9:FA:D6:20:ED:AF:F3:C9:5E:DB:69:2B:B2:57:1D:7D",
+]
+_configured_webauthn_android_sha256 = [
     item.strip().upper()
-    for item in os.getenv(
-        "WEBAUTHN_ANDROID_SHA256",
-        "67:9C:1F:C0:BA:4A:76:A2:AA:CF:13:4D:FA:78:42:B7:93:3D:51:F8:10:2B:5A:EA:8C:EE:AE:AC:E3:49:46:33",
-    ).split(",")
+    for item in os.getenv("WEBAUTHN_ANDROID_SHA256", "").split(",")
     if item.strip()
 ]
+WEBAUTHN_ANDROID_SHA256 = list(
+    dict.fromkeys(
+        [*_default_webauthn_android_sha256, *_configured_webauthn_android_sha256]
+    )
+)
 
 _local_flutter_origins = [
     "http://127.0.0.1:8082",
