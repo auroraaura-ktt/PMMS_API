@@ -71,8 +71,10 @@ def api_login_required(view):
 def _webauthn():
     try:
         from webauthn import (  # type: ignore[import-not-found]
+            generate_authentication_options,
             generate_registration_options,
             options_to_json,
+            verify_authentication_response,
             verify_registration_response,
         )
         from webauthn.helpers.structs import (  # type: ignore[import-not-found]
@@ -87,7 +89,8 @@ def _webauthn():
     return (generate_registration_options, options_to_json,
             verify_registration_response, AuthenticatorSelectionCriteria,
             PublicKeyCredentialDescriptor, ResidentKeyRequirement, AuthenticatorTransport,
-            UserVerificationRequirement)
+            UserVerificationRequirement, generate_authentication_options,
+            verify_authentication_response)
 
 
 def _android_passkey_origins():
@@ -142,7 +145,7 @@ def passkey_registration_options(request):
             resident,
             transport,
             verification,
-        ) = library
+        ) = library[:8]
         challenge = secrets.token_bytes(32)
         encoded_challenge = base64.urlsafe_b64encode(challenge).decode().rstrip("=")
         PasskeyRegistrationChallenge.objects.update_or_create(
@@ -173,6 +176,95 @@ def passkey_registration_options(request):
             {"error": "Could not start passkey setup on the server. Please try again."},
             status=500,
         )
+
+
+@require_GET
+def passkey_authentication_options(request):
+    library = _webauthn()
+    if library is None:
+        return JsonResponse({"error": "Passkey support is not installed on the server."}, status=503)
+    try:
+        generate = library[8]
+        to_json = library[1]
+        verification = library[7]
+        challenge = secrets.token_bytes(32)
+        request.session["passkey_authentication_challenge"] = {
+            "challenge": base64.urlsafe_b64encode(challenge).decode().rstrip("="),
+            "expires_at": (timezone.now() + timedelta(minutes=5)).timestamp(),
+        }
+        request.session.modified = True
+        options = generate(
+            rp_id=settings.WEBAUTHN_RP_ID,
+            challenge=challenge,
+            user_verification=verification.REQUIRED,
+        )
+        return JsonResponse(json.loads(to_json(options)))
+    except Exception:
+        logger.exception("Failed to generate passkey authentication options.")
+        return JsonResponse(
+            {"error": "Could not start passkey sign-in. Please try again."},
+            status=500,
+        )
+
+
+@require_POST
+def passkey_authenticate(request):
+    library = _webauthn()
+    if library is None:
+        return JsonResponse({"error": "Passkey support is not installed on the server."}, status=503)
+    challenge_record = request.session.pop("passkey_authentication_challenge", None)
+    request.session.modified = True
+    if (
+        not isinstance(challenge_record, dict)
+        or challenge_record.get("expires_at", 0) <= timezone.now().timestamp()
+    ):
+        return JsonResponse({"error": "Passkey sign-in expired. Start again."}, status=400)
+
+    try:
+        body = json.loads(request.body or b"{}")
+        credential = body["credential"]
+        if isinstance(credential, str):
+            credential = json.loads(credential)
+        encoded_id = credential.get("rawId") or credential.get("id")
+        if not isinstance(encoded_id, str) or not encoded_id:
+            return JsonResponse({"error": "Passkey credential is invalid."}, status=400)
+        raw_id = base64.urlsafe_b64decode(encoded_id + "=" * (-len(encoded_id) % 4))
+        credential_id = base64.urlsafe_b64encode(raw_id).decode().rstrip("=")
+        passkey = PasskeyCredential.objects.select_related("user").filter(
+            credential_id=credential_id
+        ).first()
+        if passkey is None or not passkey.user.is_active:
+            return JsonResponse({"error": "No active account matches this passkey."}, status=401)
+
+        verify = library[9]
+        encoded_challenge = challenge_record["challenge"]
+        expected = base64.urlsafe_b64decode(
+            encoded_challenge + "=" * (-len(encoded_challenge) % 4)
+        )
+        verified = verify(
+            credential=json.dumps(credential),
+            expected_challenge=expected,
+            expected_rp_id=settings.WEBAUTHN_RP_ID,
+            expected_origin=[settings.WEBAUTHN_ORIGIN, *_android_passkey_origins()],
+            credential_public_key=passkey.public_key,
+            credential_current_sign_count=passkey.sign_count,
+            require_user_verification=True,
+        )
+        passkey.sign_count = verified.new_sign_count
+        passkey.save(update_fields=["sign_count"])
+        login(request, passkey.user)
+        pocket = _pocket_user(request)
+        return JsonResponse({
+            "ok": True,
+            "user": {
+                "username": passkey.user.username,
+                "isStaff": passkey.user.is_staff,
+                "name": pocket.name if pocket else passkey.user.username,
+            },
+        })
+    except Exception as exc:
+        logger.info("Passkey sign-in rejected: %s", exc)
+        return JsonResponse({"error": "Could not verify the passkey. Try again."}, status=400)
 
 
 @api_login_required

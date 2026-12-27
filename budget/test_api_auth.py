@@ -1,4 +1,6 @@
 import base64
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.test import Client, TestCase
@@ -122,4 +124,55 @@ class MobileApiAuthenticationTests(TestCase):
             "4F:4D:6F:8F:17:FB:F4:BB:13:30:61:CC:7E:4E:6E:21:E9:FA:D6:20:ED:AF:F3:C9:5E:DB:69:2B:B2:57:1D:7D",
             fingerprints,
         )
+
+    def test_passkey_sign_in_options_and_verification_log_in_the_credential_owner(self):
+        raw_credential_id = b"login-passkey-credential"
+        encoded_credential_id = base64.urlsafe_b64encode(
+            raw_credential_id
+        ).decode().rstrip("=")
+        passkey = PasskeyCredential.objects.create(
+            user=self.user,
+            credential_id=encoded_credential_id,
+            public_key=b"test-public-key",
+        )
+
+        options_response = self.client.get(
+            "/api/v1/auth/passkeys/login/options/",
+            secure=True,
+            HTTP_HOST="testserver",
+        )
+        self.assertEqual(options_response.status_code, 200)
+        self.assertEqual(options_response.json()["rpId"], "pmms-api-w6at.vercel.app")
+        self.assertEqual(options_response.json()["userVerification"], "required")
+        self.assertIn("passkey_authentication_challenge", self.client.session)
+
+        from budget.api import _webauthn
+
+        library = list(_webauthn())
+        library[9] = lambda **_: SimpleNamespace(new_sign_count=4)
+        token = self._seed_csrf()
+        with patch("budget.api._webauthn", return_value=tuple(library)):
+            response = self.client.post(
+                "/api/v1/auth/passkeys/login/",
+                data={
+                    "credential": {
+                        "id": encoded_credential_id,
+                        "rawId": encoded_credential_id,
+                        "type": "public-key",
+                        "response": {},
+                    }
+                },
+                content_type="application/json",
+                secure=True,
+                HTTP_HOST="testserver",
+                HTTP_REFERER="https://testserver/",
+                HTTP_X_CSRFTOKEN=token,
+            )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        self.assertEqual(response.json()["user"]["username"], self.user.username)
+        self.assertEqual(self.client.session.get("_auth_user_id"), str(self.user.pk))
+        passkey.refresh_from_db()
+        self.assertEqual(passkey.sign_count, 4)
+        self.assertNotIn("passkey_authentication_challenge", self.client.session)
 
