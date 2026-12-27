@@ -4,11 +4,18 @@ from django.urls import path
 
 from budget import views
 from budget import api
+from budget import guest_api
 
 app_name = "budget"
 
 urlpatterns = [
+    path(".well-known/assetlinks.json", api.assetlinks_json, name="assetlinks_json"),
     path("api/v1/csrf/", api.csrf, name="api_csrf"),
+    path("api/v1/guest/register/", guest_api.guest_register, name="api_guest_register"),
+    path("api/v1/guest/sync/", guest_api.guest_sync, name="api_guest_sync"),
+    path("api/v1/guest/profiles/", guest_api.guest_profiles, name="api_guest_profiles"),
+    path("api/v1/guest/import/preview/", guest_api.guest_import_preview, name="api_guest_import_preview"),
+    path("api/v1/guest/import/", guest_api.guest_import, name="api_guest_import"),
     path("api/v1/auth/login/", api.login_api, name="api_login"),
     path("api/v1/auth/register/", api.register_api, name="api_register"),
     path("api/v1/auth/logout/", api.logout_api, name="api_logout"),

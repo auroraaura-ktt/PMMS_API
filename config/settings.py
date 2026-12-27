@@ -31,6 +31,15 @@ if ON_VERCEL:
 WEBAUTHN_RP_ID = os.getenv("WEBAUTHN_RP_ID", "pmms-api-w6at.vercel.app")
 WEBAUTHN_RP_NAME = os.getenv("WEBAUTHN_RP_NAME", "Pocket Money Management System")
 WEBAUTHN_ORIGIN = os.getenv("WEBAUTHN_ORIGIN", f"https://{WEBAUTHN_RP_ID}")
+ANDROID_PACKAGE_NAME = os.getenv("ANDROID_PACKAGE_NAME", "com.example.flutter_application_1")
+WEBAUTHN_ANDROID_SHA256 = [
+    item.strip().upper()
+    for item in os.getenv(
+        "WEBAUTHN_ANDROID_SHA256",
+        "67:9C:1F:C0:BA:4A:76:A2:AA:CF:13:4D:FA:78:42:B7:93:3D:51:F8:10:2B:5A:EA:8C:EE:AE:AC:E3:49:46:33",
+    ).split(",")
+    if item.strip()
+]
 
 _local_flutter_origins = [
     "http://127.0.0.1:8082",

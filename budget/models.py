@@ -499,3 +499,142 @@ class ReportEmailLog(models.Model):
 
     def __str__(self):
         return f"{self.budget_month} — {self.get_report_type_display()}"
+
+
+class GuestInstallation(models.Model):
+    """Anonymous installation identity for Quick Offline Money Tracker sync."""
+
+    installation_uuid = models.CharField(max_length=64, unique=True)
+    token_hash = models.CharField(max_length=128)
+    linked_user = models.ForeignKey(
+        PocketUser,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="guest_installations",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-last_seen_at"]
+
+    def __str__(self):
+        return f"Guest {self.installation_uuid}"
+
+
+class GuestProfile(models.Model):
+    """Offline-first guest money-tracking profile synchronized by UUID."""
+
+    uuid = models.CharField(max_length=64, unique=True)
+    installation = models.ForeignKey(
+        GuestInstallation,
+        on_delete=models.CASCADE,
+        related_name="profiles",
+    )
+    name = models.CharField(max_length=120)
+    opening_balance = models.BigIntegerField(default=0)
+    client_created_at = models.DateTimeField()
+    client_updated_at = models.DateTimeField()
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    imported_to_user = models.ForeignKey(
+        PocketUser,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="imported_guest_profiles",
+    )
+    imported_budget_month = models.ForeignKey(
+        BudgetMonth,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="source_guest_profiles",
+    )
+    imported_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-client_updated_at", "id"]
+        indexes = [
+            models.Index(fields=["installation", "deleted_at"], name="guest_prof_inst_del_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.uuid})"
+
+
+class GuestTransaction(models.Model):
+    """Income (in) or expense (out) transaction belonging to a GuestProfile."""
+
+    TYPE_IN = "in"
+    TYPE_OUT = "out"
+    TYPE_CHOICES = [
+        (TYPE_IN, "Money In"),
+        (TYPE_OUT, "Money Out"),
+    ]
+
+    uuid = models.CharField(max_length=64, unique=True)
+    profile = models.ForeignKey(
+        GuestProfile,
+        on_delete=models.CASCADE,
+        related_name="transactions",
+    )
+    transaction_type = models.CharField(max_length=8, choices=TYPE_CHOICES)
+    amount = models.BigIntegerField(validators=[MinValueValidator(1)])
+    note = models.CharField(max_length=255, blank=True, default="")
+    transaction_date = models.DateField()
+    client_created_at = models.DateTimeField()
+    client_updated_at = models.DateTimeField()
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["transaction_date", "client_created_at", "id"]
+        indexes = [
+            models.Index(fields=["profile", "transaction_date"], name="guest_tx_prof_date_idx"),
+            models.Index(fields=["profile", "deleted_at"], name="guest_tx_prof_del_idx"),
+        ]
+
+    def __str__(self):
+        sign = "+" if self.transaction_type == self.TYPE_IN else "-"
+        return f"{self.transaction_date} {sign}{self.amount} MMK ({self.uuid})"
+
+
+class GuestImportLog(models.Model):
+    """Idempotency log mapping imported guest transaction UUIDs to PMMS records."""
+
+    user = models.ForeignKey(
+        PocketUser,
+        on_delete=models.CASCADE,
+        related_name="guest_import_logs",
+    )
+    profile_uuid = models.CharField(max_length=64)
+    transaction_uuid = models.CharField(max_length=64)
+    transaction_type = models.CharField(max_length=8, choices=GuestTransaction.TYPE_CHOICES)
+    budget_month = models.ForeignKey(
+        BudgetMonth,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="guest_import_logs",
+    )
+    input_balance_id = models.PositiveBigIntegerField(null=True, blank=True)
+    daily_expense_id = models.PositiveBigIntegerField(null=True, blank=True)
+    imported_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "transaction_uuid"],
+                name="uq_user_guest_tx_uuid",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["user", "profile_uuid"], name="guest_imp_user_prof_idx"),
+        ]
+
+    def __str__(self):
+        return f"Import {self.transaction_uuid} -> {self.user.email}"

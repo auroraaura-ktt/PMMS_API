@@ -32,6 +32,8 @@ class NotificationMiddleware:
     _SKIP_PATHS = {
         "/api/v1/auth/login/",
         "/api/v1/auth/register/",
+        "/api/v1/guest/register/",
+        "/api/v1/guest/sync/",
         "/api/v1/push/register/",
         "/api/v1/push/unregister/",
         "/login/",
@@ -128,7 +130,7 @@ class CredentialedCorsMiddleware:
     """Allow configured Flutter Web origins to use session-backed API routes."""
 
     allowed_methods = "GET, POST, OPTIONS"
-    allowed_headers = "Accept, Content-Type, X-CSRFToken"
+    allowed_headers = "Accept, Content-Type, X-CSRFToken, X-Guest-Installation, X-Guest-Token"
 
     def __init__(self, get_response):
         self.get_response = get_response
@@ -158,7 +160,7 @@ class ApiOnlyMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        if request.path.startswith(("/api/", "/static/")):
+        if request.path.startswith(("/api/", "/static/", "/.well-known/")):
             return self.get_response(request)
         return JsonResponse({"error": "Not found."}, status=404)
 FAILURE_RETRY_TTL = 5 * 60

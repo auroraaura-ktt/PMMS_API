@@ -90,36 +90,80 @@ def _webauthn():
             UserVerificationRequirement)
 
 
+def _android_passkey_origins():
+    origins = []
+    for fingerprint in getattr(settings, "WEBAUTHN_ANDROID_SHA256", ()):
+        raw_hex = fingerprint.replace(":", "").strip()
+        try:
+            digest = bytes.fromhex(raw_hex)
+        except ValueError:
+            continue
+        encoded = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+        origins.append(f"android:apk-key-hash:{encoded}")
+    return origins
+
+
+@require_GET
+def assetlinks_json(request):
+    """Serve Android Digital Asset Links for Credential Manager passkeys."""
+    fingerprints = list(getattr(settings, "WEBAUTHN_ANDROID_SHA256", ()))
+    package_name = getattr(
+        settings, "ANDROID_PACKAGE_NAME", "com.example.flutter_application_1"
+    )
+    payload = [
+        {
+            "relation": [
+                "delegate_permission/common.handle_all_urls",
+                "delegate_permission/common.get_login_creds",
+            ],
+            "target": {
+                "namespace": "android_app",
+                "package_name": package_name,
+                "sha256_cert_fingerprints": fingerprints,
+            },
+        }
+    ]
+    return JsonResponse(payload, safe=False)
+
+
 @api_login_required
 @require_GET
 def passkey_registration_options(request):
     library = _webauthn()
     if library is None:
         return JsonResponse({"error": "Passkey support is not installed on the server."}, status=503)
-    generate, to_json, _, selection, resident, descriptor, transport, verification = library
-    challenge = secrets.token_bytes(32)
-    encoded_challenge = base64.urlsafe_b64encode(challenge).decode().rstrip("=")
-    PasskeyRegistrationChallenge.objects.update_or_create(
-        user=request.user,
-        defaults={"challenge": encoded_challenge, "expires_at": timezone.now() + timedelta(minutes=5)},
-    )
-    options = generate(
-        rp_id=settings.WEBAUTHN_RP_ID,
-        rp_name=settings.WEBAUTHN_RP_NAME,
-        user_id=str(request.user.pk).encode(),
-        challenge=challenge,
-        user_name=request.user.get_username(),
-        user_display_name=request.user.get_full_name() or request.user.get_username(),
-        authenticator_selection=selection(
-            resident_key=resident.REQUIRED,
-            user_verification=verification.REQUIRED,
-        ),
-        exclude_credentials=[descriptor(
-            id=base64.urlsafe_b64decode(item.credential_id + "=" * (-len(item.credential_id) % 4)),
-            transports=[transport(value) for value in item.transports if value in {entry.value for entry in transport}],
-        ) for item in PasskeyCredential.objects.filter(user=request.user)],
-    )
-    return JsonResponse(json.loads(to_json(options)))
+    try:
+        generate, to_json, _, selection, resident, descriptor, transport, verification = library
+        challenge = secrets.token_bytes(32)
+        encoded_challenge = base64.urlsafe_b64encode(challenge).decode().rstrip("=")
+        PasskeyRegistrationChallenge.objects.update_or_create(
+            user=request.user,
+            defaults={"challenge": encoded_challenge, "expires_at": timezone.now() + timedelta(minutes=5)},
+        )
+        valid_transports = {entry.value for entry in transport}
+        options = generate(
+            rp_id=settings.WEBAUTHN_RP_ID,
+            rp_name=settings.WEBAUTHN_RP_NAME,
+            user_id=str(request.user.pk).encode(),
+            challenge=challenge,
+            user_name=request.user.get_username(),
+            user_display_name=request.user.get_full_name() or request.user.get_username(),
+            authenticator_selection=selection(
+                resident_key=resident.REQUIRED,
+                user_verification=verification.REQUIRED,
+            ),
+            exclude_credentials=[descriptor(
+                id=base64.urlsafe_b64decode(item.credential_id + "=" * (-len(item.credential_id) % 4)),
+                transports=[transport(value) for value in item.transports if value in valid_transports],
+            ) for item in PasskeyCredential.objects.filter(user=request.user)],
+        )
+        return JsonResponse(json.loads(to_json(options)))
+    except Exception:
+        logger.exception("Failed to generate passkey registration options.")
+        return JsonResponse(
+            {"error": "Could not start passkey setup on the server. Please try again."},
+            status=500,
+        )
 
 
 @api_login_required
@@ -138,11 +182,12 @@ def passkey_register(request):
             return JsonResponse({"error": "Registration expired. Start again."}, status=400)
         verify = library[2]
         expected = base64.urlsafe_b64decode(challenge_record.challenge + "=" * (-len(challenge_record.challenge) % 4))
+        expected_origins = [settings.WEBAUTHN_ORIGIN, *_android_passkey_origins()]
         verified = verify(
             credential=json.dumps(credential),
             expected_challenge=expected,
             expected_rp_id=settings.WEBAUTHN_RP_ID,
-            expected_origin=settings.WEBAUTHN_ORIGIN,
+            expected_origin=expected_origins,
             require_user_verification=True,
         )
         raw_id = verified.credential_id
