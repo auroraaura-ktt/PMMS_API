@@ -1,7 +1,9 @@
+import base64
+
 from django.contrib.auth.models import User
 from django.test import Client, TestCase
 
-from budget.models import PocketUser
+from budget.models import PasskeyCredential, PasskeyRegistrationChallenge, PocketUser
 
 
 class MobileApiAuthenticationTests(TestCase):
@@ -66,4 +68,44 @@ class MobileApiAuthenticationTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 403)
+
+    def test_passkey_registration_options_create_a_fresh_challenge(self):
+        self.client.force_login(self.user)
+        encoded_credential_id = base64.urlsafe_b64encode(
+            b"existing-credential"
+        ).decode().rstrip("=")
+        PasskeyCredential.objects.create(
+            user=self.user,
+            credential_id=encoded_credential_id,
+            public_key=b"test-public-key",
+        )
+
+        first = self.client.get(
+            "/api/v1/auth/passkeys/register/options/",
+            secure=True,
+            HTTP_HOST="testserver",
+        )
+        self.assertEqual(first.status_code, 200, first.content.decode())
+        first_options = first.json()
+        self.assertEqual(first_options["rp"]["id"], "pmms-api-w6at.vercel.app")
+        self.assertTrue(first_options["challenge"])
+        self.assertEqual(first_options["authenticatorSelection"]["residentKey"], "required")
+        self.assertEqual(
+            first_options["excludeCredentials"][0]["id"],
+            base64.urlsafe_b64encode(b"existing-credential").decode().rstrip("="),
+        )
+
+        first_record = PasskeyRegistrationChallenge.objects.get(user=self.user)
+        second = self.client.get(
+            "/api/v1/auth/passkeys/register/options/",
+            secure=True,
+            HTTP_HOST="testserver",
+        )
+        self.assertEqual(second.status_code, 200, second.content.decode())
+        self.assertNotEqual(second.json()["challenge"], first_options["challenge"])
+        self.assertEqual(PasskeyRegistrationChallenge.objects.count(), 1)
+        self.assertNotEqual(
+            PasskeyRegistrationChallenge.objects.get(user=self.user).challenge,
+            first_record.challenge,
+        )
 

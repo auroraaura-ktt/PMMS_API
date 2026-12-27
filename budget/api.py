@@ -133,7 +133,16 @@ def passkey_registration_options(request):
     if library is None:
         return JsonResponse({"error": "Passkey support is not installed on the server."}, status=503)
     try:
-        generate, to_json, _, selection, resident, descriptor, transport, verification = library
+        (
+            generate,
+            to_json,
+            _,
+            selection,
+            descriptor,
+            resident,
+            transport,
+            verification,
+        ) = library
         challenge = secrets.token_bytes(32)
         encoded_challenge = base64.urlsafe_b64encode(challenge).decode().rstrip("=")
         PasskeyRegistrationChallenge.objects.update_or_create(
