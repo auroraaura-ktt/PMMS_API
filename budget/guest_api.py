@@ -8,6 +8,7 @@ import json
 import re
 import secrets
 from datetime import date, datetime
+from calendar import monthrange
 from decimal import Decimal
 
 from django.db import transaction
@@ -19,7 +20,6 @@ from django.views.decorators.http import require_GET, require_POST
 
 from budget.api import _pocket_user, api_login_required
 from budget.models import (
-    Balance,
     BudgetCategory,
     BudgetMonth,
     DailyExpense,
@@ -27,12 +27,10 @@ from budget.models import (
     GuestInstallation,
     GuestProfile,
     GuestTransaction,
-    InputBalance,
 )
 
 _SAFE_UUID_RE = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
-_QUICK_TRACKER_LABEL = "Quick Offline Tracker"
-_QUICK_TRACKER_CATEGORY = "Quick Tracker"
+_QUICK_TRACKER_CATEGORY = "Offline Tracker"
 
 
 def _hash_token(token: str) -> str:
@@ -512,6 +510,8 @@ def guest_import_preview(request):
                 {
                     "id": m.pk,
                     "name": m.name or m.month_label,
+                    "year": m.year,
+                    "month": m.month,
                     "monthLabel": m.month_label,
                     "balanceName": m.balance.name if m.balance else None,
                 }
@@ -519,14 +519,6 @@ def guest_import_preview(request):
             ],
         }
     )
-
-
-def _ensure_import_wallet(pocket) -> Balance:
-    balance, _ = Balance.objects.get_or_create(
-        user=pocket,
-        name=_QUICK_TRACKER_LABEL,
-    )
-    return balance
 
 
 def _ensure_import_category(month: BudgetMonth) -> BudgetCategory:
@@ -617,36 +609,20 @@ def guest_import(request):
                     )
                     continue
             elif action == "create_new":
-                # Check if this profile UUID was already imported to avoid duplicating BudgetMonth on retry.
-                prior_log = (
-                    GuestImportLog.objects.filter(
-                        user=pocket,
-                        profile_uuid=prof_uuid,
-                        budget_month__isnull=False,
+                target_month_id = _parse_int(entry.get("targetBudgetMonthId"))
+                if target_month_id:
+                    target_month = BudgetMonth.objects.filter(
+                        pk=target_month_id, user=pocket
+                    ).first()
+                if target_month is None:
+                    results.append(
+                        {
+                            "profileUuid": prof_uuid,
+                            "ok": False,
+                            "error": "Choose an existing Main Balance for this import.",
+                        }
                     )
-                    .select_related("budget_month")
-                    .first()
-                )
-                if prior_log is not None and prior_log.budget_month is not None:
-                    target_month = prior_log.budget_month
-                elif (
-                    server_profile is not None
-                    and server_profile.imported_to_user_id == pocket.pk
-                    and server_profile.imported_budget_month_id is not None
-                ):
-                    target_month = server_profile.imported_budget_month
-                else:
-                    wallet = _ensure_import_wallet(pocket)
-                    month_dt = created_at or timezone.now()
-                    target_month = BudgetMonth.objects.create(
-                        user=pocket,
-                        balance=wallet,
-                        name=name,
-                        year=month_dt.year,
-                        month=month_dt.month,
-                        category=_QUICK_TRACKER_LABEL,
-                        total_money=Decimal(str(max(0, opening_balance))),
-                    )
+                    continue
             else:
                 results.append(
                     {
@@ -658,21 +634,31 @@ def guest_import(request):
                 continue
 
             import_category = _ensure_import_category(target_month)
-            imported_count = 0
-            skipped_duplicate_count = 0
-            imported_tx_uuids: list[str] = []
+            import_date = _parse_iso_date(entry.get("importDate"))
+            if (
+                import_date is None
+                or import_date.year != target_month.year
+                or import_date.month != target_month.month
+            ):
+                results.append(
+                    {
+                        "profileUuid": prof_uuid,
+                        "ok": False,
+                        "error": "Choose a valid date for the offline profile import.",
+                    }
+                )
+                continue
 
+            # A profile is represented by one dated Main Balance expense. The
+            # original transactions stay together in the offline profile and
+            # can be opened from that expense in the app.
+            total_balance = opening_balance
             for tx in transactions_data:
-                if not isinstance(tx, dict):
-                    continue
-                if tx.get("deletedAt"):
+                if not isinstance(tx, dict) or tx.get("deletedAt"):
                     continue
                 tx_uuid = _valid_uuid(tx.get("uuid"))
                 tx_type = str(tx.get("type") or "").strip().lower()
                 amount = _parse_int(tx.get("amount"))
-                note = str(tx.get("note") or "").strip()[:255]
-                tx_date = _parse_iso_date(tx.get("transactionDate")) or timezone.localdate()
-
                 if (
                     not tx_uuid
                     or tx_type not in (GuestTransaction.TYPE_IN, GuestTransaction.TYPE_OUT)
@@ -680,46 +666,41 @@ def guest_import(request):
                     or amount <= 0
                 ):
                     continue
+                total_balance += amount if tx_type == GuestTransaction.TYPE_IN else -amount
 
-                if GuestImportLog.objects.filter(
-                    user=pocket, transaction_uuid=tx_uuid
-                ).exists():
-                    skipped_duplicate_count += 1
-                    imported_tx_uuids.append(tx_uuid)
-                    continue
+            profile_import_uuid = f"profile-{hashlib.sha256(prof_uuid.encode('utf-8')).hexdigest()[:56]}"
+            prior_logs = GuestImportLog.objects.filter(user=pocket, profile_uuid=prof_uuid)
+            prior_expense_ids = list(
+                prior_logs.exclude(daily_expense_id__isnull=True).values_list("daily_expense_id", flat=True)
+            )
+            if prior_expense_ids:
+                DailyExpense.objects.filter(pk__in=prior_expense_ids).delete()
+            prior_logs.delete()
 
-                input_balance_id = None
-                daily_expense_id = None
-                if tx_type == GuestTransaction.TYPE_IN:
-                    input_entry = InputBalance.objects.create(
-                        budget_month=target_month,
-                        category="Money In (Guest)",
-                        amount=Decimal(str(amount)),
-                        note=note,
-                    )
-                    input_balance_id = input_entry.pk
-                else:
-                    expense = DailyExpense.objects.create(
-                        budget_month=target_month,
-                        sub_balance=None,
-                        category=import_category,
-                        expense_date=tx_date,
-                        amount=Decimal(str(amount)),
-                        note=note or None,
-                    )
-                    daily_expense_id = expense.pk
-
+            imported_count = 0
+            skipped_duplicate_count = 0
+            imported_tx_uuids: list[str] = []
+            if total_balance != 0:
+                expense = DailyExpense.objects.create(
+                    budget_month=target_month,
+                    sub_balance=None,
+                    category=import_category,
+                    expense_date=import_date,
+                    amount=Decimal(str(total_balance)),
+                    note=f"Offline tracker · {name} · {prof_uuid}"[:255],
+                )
                 GuestImportLog.objects.create(
                     user=pocket,
                     profile_uuid=prof_uuid,
-                    transaction_uuid=tx_uuid,
-                    transaction_type=tx_type,
+                    transaction_uuid=profile_import_uuid,
+                    transaction_type=(
+                        GuestTransaction.TYPE_OUT if total_balance > 0 else GuestTransaction.TYPE_IN
+                    ),
                     budget_month=target_month,
-                    input_balance_id=input_balance_id,
-                    daily_expense_id=daily_expense_id,
+                    daily_expense_id=expense.pk,
                 )
-                imported_count += 1
-                imported_tx_uuids.append(tx_uuid)
+                imported_count = 1
+                imported_tx_uuids = [profile_import_uuid]
 
             if server_profile is not None:
                 server_profile.imported_to_user = pocket

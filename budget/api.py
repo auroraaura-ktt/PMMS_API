@@ -41,6 +41,7 @@ from budget.models import (
     CategoryGroupFeedback,
     CategoryGroupReview,
     DailyExpense,
+    GuestImportLog,
     InputBalance,
     PocketUser,
     PasskeyCredential,
@@ -916,6 +917,14 @@ def month_detail(request, month_id):
         }
         for item in month.sub_balances.all()
     ]
+    imported_profile_by_expense = {
+        row["daily_expense_id"]: row["profile_uuid"]
+        for row in GuestImportLog.objects.filter(
+            user=month.user,
+            budget_month=month,
+            daily_expense_id__isnull=False,
+        ).values("daily_expense_id", "profile_uuid")
+    }
     expenses = [
         {
             "id": item.pk,
@@ -925,6 +934,7 @@ def month_detail(request, month_id):
             "expense_date": item.expense_date.isoformat(),
             "amount": str(item.amount),
             "note": item.note,
+            "source_profile_uuid": imported_profile_by_expense.get(item.pk),
         }
         for item in month.expenses.select_related("category").order_by("-expense_date", "-id")
     ]
