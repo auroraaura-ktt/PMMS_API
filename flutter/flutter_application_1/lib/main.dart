@@ -467,12 +467,16 @@ class PmmsApp extends StatefulWidget {
     this.themeMode = ThemeMode.light,
     this.onPushRegistration,
     this.onNotificationOpened,
+    this.guestRepositoryOverride,
+    this.guestSyncServiceOverride,
   }) : api = api ?? Api(persistSession: true);
 
   final Api api;
   final ThemeMode themeMode;
   final PmmsPushRegistrationHandler? onPushRegistration;
   final ValueChanged<Map<String, dynamic>>? onNotificationOpened;
+  final GuestRepository? guestRepositoryOverride;
+  final GuestSyncService? guestSyncServiceOverride;
 
   @override
   State<PmmsApp> createState() => _PmmsAppState();
@@ -480,6 +484,10 @@ class PmmsApp extends StatefulWidget {
 
 class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
   late final Api api = widget.api;
+  GuestRepository get _guestRepository =>
+      widget.guestRepositoryOverride ?? guestRepository;
+  GuestSyncService get _guestSyncService =>
+      widget.guestSyncServiceOverride ?? guestSyncService;
   final navigatorKey = GlobalKey<NavigatorState>();
   Map<String, dynamic>? user;
   bool checking = true;
@@ -494,6 +502,7 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
   Future<void>? _holidayRefresh;
   Future<void>? _quickTrackerAutoSync;
   Timer? _quickTrackerAutoSyncTimer;
+  int _authGeneration = 0;
 
   @override
   void initState() {
@@ -507,11 +516,14 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
     });
     unawaited(_setupPushNotifications());
     api.onUnauthorized = _sessionExpired;
+    final sessionCheckGeneration = _authGeneration;
     api
         .restoreSession()
         .then((_) => api.get('/api/v1/auth/me/', notifyUnauthorized: false))
         .then((value) {
-          if (mounted && checking) {
+          if (mounted &&
+              checking &&
+              _authGeneration == sessionCheckGeneration) {
             setState(() {
               user = value;
               checking = false;
@@ -525,7 +537,9 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
           }
         })
         .catchError((_) {
-          if (mounted && checking) {
+          if (mounted &&
+              checking &&
+              _authGeneration == sessionCheckGeneration) {
             setState(() {
               checking = false;
             });
@@ -611,7 +625,7 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshHolidayReminders());
-      unawaited(guestSyncService.syncIfPending());
+      unawaited(_guestSyncService.syncIfPending());
       unawaited(_autoSyncQuickTracker());
     }
   }
@@ -737,6 +751,7 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
   }
 
   void signedIn(Map<String, dynamic> value) {
+    _authGeneration++;
     setState(() {
       user = value['user'] as Map<String, dynamic>?;
       checking = false;
@@ -750,6 +765,7 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
   }
 
   void signedOut() {
+    _authGeneration++;
     _quickTrackerAutoSyncTimer?.cancel();
     _quickTrackerAutoSyncTimer = null;
     setState(() {
@@ -779,8 +795,8 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
 
   Future<void> _runQuickTrackerAutoSync() async {
     try {
-      await guestSyncService.syncIfPending();
-      final profiles = await guestRepository.getProfileSummaries();
+      await _guestSyncService.syncIfPending();
+      final profiles = await _guestRepository.getProfileSummaries();
       if (profiles.isEmpty || user == null) return;
 
       final dashboard = await api.get('/api/v1/dashboard/');
@@ -806,9 +822,9 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
 
       for (final summary in profiles) {
         final uuid = summary.profile.uuid;
-        final frequency = await guestRepository.getAutoSyncFrequencyDays(uuid);
-        final lastImport = await guestRepository.getLastAutoImportAt(uuid);
-        final scheduledDate = await guestRepository.getAutoSyncDate(uuid);
+        final frequency = await _guestRepository.getAutoSyncFrequencyDays(uuid);
+        final lastImport = await _guestRepository.getLastAutoImportAt(uuid);
+        final scheduledDate = await _guestRepository.getAutoSyncDate(uuid);
         if (lastImport == null && scheduledDate != null) {
           final today = DateTime(now.year, now.month, now.day);
           final target = DateTime(
@@ -824,7 +840,7 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
             now.difference(lastImport.toLocal()).inDays < frequency) {
           continue;
         }
-        final transactions = await guestRepository.getTransactionsForProfile(
+        final transactions = await _guestRepository.getTransactionsForProfile(
           uuid,
         );
         dueUuids.add(uuid);
@@ -857,7 +873,7 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
       }
       if (dueProfiles.isEmpty) return;
 
-      final installationUuid = await guestRepository
+      final installationUuid = await _guestRepository
           .getOrCreateInstallationUuid();
       final response = await api.postJson('/api/v1/guest/import/', {
         'installationUuid': installationUuid,
@@ -875,12 +891,12 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
             (result['importedTransactionUuids'] as List? ?? [])
                 .map((value) => value.toString())
                 .toList(growable: false);
-        await guestRepository.markImported(
+        await _guestRepository.markImported(
           profileUuid: uuid,
           transactionUuids: importedUuids,
           username: username,
         );
-        await guestRepository.setLastAutoImportAt(uuid, now);
+        await _guestRepository.setLastAutoImportAt(uuid, now);
       }
     } catch (error, stackTrace) {
       _reportNotificationError(
@@ -893,6 +909,7 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
 
   void _sessionExpired() {
     if (!mounted || user == null) return;
+    _authGeneration++;
     _quickTrackerAutoSyncTimer?.cancel();
     _quickTrackerAutoSyncTimer = null;
     setState(() {
@@ -906,6 +923,8 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
           onRegister: () => _openLogin(registering: true),
           onAdminLogin: () => _openLogin(admin: true),
           onQuickTracker: _openQuickTracker,
+          repository: _guestRepository,
+          syncService: _guestSyncService,
         ),
       ),
       (_) => false,
@@ -1087,6 +1106,8 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
                   onRegister: () => _openLogin(registering: true),
                   onAdminLogin: () => _openLogin(admin: true),
                   onQuickTracker: _openQuickTracker,
+                  repository: _guestRepository,
+                  syncService: _guestSyncService,
                 )
         : user == null
         ? showLogin
@@ -1104,8 +1125,16 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
                   onRegister: () => _openLogin(registering: true),
                   onAdminLogin: () => _openLogin(admin: true),
                   onQuickTracker: _openQuickTracker,
+                  repository: _guestRepository,
+                  syncService: _guestSyncService,
                 )
-        : DashboardScreen(api: api, user: user!, onLogout: signedOut),
+        : DashboardScreen(
+            api: api,
+            user: user!,
+            onLogout: signedOut,
+            repository: _guestRepository,
+            syncService: _guestSyncService,
+          ),
   );
 
   void _openLogin({bool registering = false, bool admin = false}) {
@@ -1118,7 +1147,12 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
 
   void _openQuickTracker() {
     navigatorKey.currentState?.push(
-      MaterialPageRoute(builder: (_) => const GuestProfileListScreen()),
+      MaterialPageRoute(
+        builder: (_) => GuestProfileListScreen(
+          repository: _guestRepository,
+          syncService: _guestSyncService,
+        ),
+      ),
     );
   }
 }
@@ -1218,11 +1252,15 @@ class HomeScreen extends StatelessWidget {
     required this.onRegister,
     required this.onAdminLogin,
     required this.onQuickTracker,
+    this.repository,
+    this.syncService,
   });
   final VoidCallback onLogin;
   final VoidCallback onRegister;
   final VoidCallback onAdminLogin;
   final VoidCallback onQuickTracker;
+  final GuestRepository? repository;
+  final GuestSyncService? syncService;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -1333,7 +1371,9 @@ class HomeScreen extends StatelessWidget {
                                   OutlinedButton.icon(
                                     onPressed: onQuickTracker,
                                     icon: const Icon(Icons.wallet_outlined),
-                                    label: const Text('Quick Offline Money Tracker'),
+                                    label: const Text(
+                                      'Quick Offline Money Tracker',
+                                    ),
                                   ),
                                 ],
                               ),
@@ -1410,7 +1450,11 @@ class HomeScreen extends StatelessWidget {
                         height: 520,
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(18),
-                          child: const GuestProfileListScreen(embedded: true),
+                          child: GuestProfileListScreen(
+                            embedded: true,
+                            repository: repository,
+                            syncService: syncService,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 30),
@@ -1815,15 +1859,22 @@ class DashboardScreen extends StatefulWidget {
     required this.api,
     required this.user,
     required this.onLogout,
+    this.repository,
+    this.syncService,
   });
   final Api api;
   final Map<String, dynamic> user;
   final VoidCallback onLogout;
+  final GuestRepository? repository;
+  final GuestSyncService? syncService;
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
 }
 
 class _DashboardScreenState extends State<DashboardScreen> {
+  GuestRepository get _guestRepository => widget.repository ?? guestRepository;
+  GuestSyncService get _guestSyncService =>
+      widget.syncService ?? guestSyncService;
   late Future<Map<String, dynamic>> future;
   List<Map<String, dynamic>> balances = [];
   List<Map<String, dynamic>> months = [];
@@ -1839,8 +1890,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Future<void> _autoImportGuestProfiles() async {
     try {
-      if (!await guestRepository.hasLocalGuestData() || !mounted) return;
-      final profiles = await guestRepository.getProfileSummaries();
+      if (!await _guestRepository.hasLocalGuestData() || !mounted) return;
+      final profiles = await _guestRepository.getProfileSummaries();
       if (profiles.isEmpty) return;
       final dashboard = await widget.api.get('/api/v1/dashboard/');
       final months = (dashboard['months'] as List? ?? [])
@@ -1848,21 +1899,47 @@ class _DashboardScreenState extends State<DashboardScreen> {
           .toList(growable: false);
       if (months.isEmpty) return;
       final now = DateTime.now();
-      final month = months.where((item) => item['year'] == now.year && item['month'] == now.month).firstOrNull ?? months.first;
+      final month =
+          months
+              .where(
+                (item) =>
+                    item['year'] == now.year && item['month'] == now.month,
+              )
+              .firstOrNull ??
+          months.first;
       final monthYear = month['year'] as int;
       final monthNumber = month['month'] as int;
       final lastDay = DateTime(monthYear, monthNumber + 1, 0).day;
-      final importDate = DateTime(monthYear, monthNumber, now.day.clamp(1, lastDay).toInt());
+      final importDate = DateTime(
+        monthYear,
+        monthNumber,
+        now.day.clamp(1, lastDay).toInt(),
+      );
       final imports = <Map<String, dynamic>>[];
       final selectedUuids = <String>{};
       for (final summary in profiles) {
         final uuid = summary.profile.uuid;
-        final frequency = await guestRepository.getAutoSyncFrequencyDays(uuid);
-        final lastImport = await guestRepository.getLastAutoImportAt(uuid);
-        final scheduledDate = await guestRepository.getAutoSyncDate(uuid);
-        if (lastImport != null && now.difference(lastImport.toLocal()).inDays < frequency) continue;
-        if (lastImport == null && scheduledDate != null && DateTime(now.year, now.month, now.day).isBefore(DateTime(scheduledDate.year, scheduledDate.month, scheduledDate.day))) continue;
-        final transactions = await guestRepository.getTransactionsForProfile(uuid);
+        final frequency = await _guestRepository.getAutoSyncFrequencyDays(uuid);
+        final lastImport = await _guestRepository.getLastAutoImportAt(uuid);
+        final scheduledDate = await _guestRepository.getAutoSyncDate(uuid);
+        if (lastImport != null &&
+            now.difference(lastImport.toLocal()).inDays < frequency) {
+          continue;
+        }
+        if (lastImport == null &&
+            scheduledDate != null &&
+            DateTime(now.year, now.month, now.day).isBefore(
+              DateTime(
+                scheduledDate.year,
+                scheduledDate.month,
+                scheduledDate.day,
+              ),
+            )) {
+          continue;
+        }
+        final transactions = await _guestRepository.getTransactionsForProfile(
+          uuid,
+        );
         imports.add({
           'action': 'create_new',
           'targetBudgetMonthId': month['id'],
@@ -1875,35 +1952,44 @@ class _DashboardScreenState extends State<DashboardScreen> {
             'createdAt': summary.profile.createdAt.toUtc().toIso8601String(),
             'updatedAt': summary.profile.updatedAt.toUtc().toIso8601String(),
           },
-          'transactions': transactions.map((tx) => {
-            'uuid': tx.uuid,
-            'type': tx.type,
-            'amount': tx.amount,
-            'note': tx.note,
-            'transactionDate': formatDateIso(tx.transactionDate),
-            'createdAt': tx.createdAt.toUtc().toIso8601String(),
-            'updatedAt': tx.updatedAt.toUtc().toIso8601String(),
-          }).toList(growable: false),
+          'transactions': transactions
+              .map(
+                (tx) => {
+                  'uuid': tx.uuid,
+                  'type': tx.type,
+                  'amount': tx.amount,
+                  'note': tx.note,
+                  'transactionDate': formatDateIso(tx.transactionDate),
+                  'createdAt': tx.createdAt.toUtc().toIso8601String(),
+                  'updatedAt': tx.updatedAt.toUtc().toIso8601String(),
+                },
+              )
+              .toList(growable: false),
         });
         selectedUuids.add(uuid);
       }
       if (imports.isEmpty) return;
-      final installationUuid = await guestRepository.getOrCreateInstallationUuid();
+      final installationUuid = await _guestRepository
+          .getOrCreateInstallationUuid();
       final response = await widget.api.postJson('/api/v1/guest/import/', {
         'installationUuid': installationUuid,
         'imports': imports,
       });
-      for (final result in (response['results'] as List? ?? []).whereType<Map<String, dynamic>>()) {
+      for (final result
+          in (response['results'] as List? ?? [])
+              .whereType<Map<String, dynamic>>()) {
         if (result['ok'] != true) continue;
         final uuid = result['profileUuid']?.toString() ?? '';
         if (!selectedUuids.contains(uuid)) continue;
-        final txUuids = (result['importedTransactionUuids'] as List? ?? []).map((value) => value.toString()).toList(growable: false);
-        await guestRepository.markImported(
+        final txUuids = (result['importedTransactionUuids'] as List? ?? [])
+            .map((value) => value.toString())
+            .toList(growable: false);
+        await _guestRepository.markImported(
           profileUuid: uuid,
           transactionUuids: txUuids,
           username: widget.user['username']?.toString() ?? '',
         );
-        await guestRepository.setLastAutoImportAt(uuid, now);
+        await _guestRepository.setLastAutoImportAt(uuid, now);
       }
       if (mounted) reload();
     } catch (_) {
@@ -1913,7 +1999,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Future<void> _checkGuestImport({bool forceDialog = false}) async {
     try {
-      final hasData = await guestRepository.hasLocalGuestData();
+      final hasData = await _guestRepository.hasLocalGuestData();
       if (!hasData || !mounted) {
         if (forceDialog && mounted) {
           _message('No Offline Money Tracker profiles found on this device.');
@@ -1922,7 +2008,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
       final imported = await GuestImportDialog.showIfHasData(
         context,
-        repository: guestRepository,
+        repository: _guestRepository,
         postJson: widget.api.postJson,
         username: widget.user['username']?.toString() ?? '',
       );
@@ -2068,6 +2154,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     body: selectedTab == 4
         ? GuestProfileListScreen(
             embedded: true,
+            repository: _guestRepository,
+            syncService: _guestSyncService,
             postJson: widget.api.postJson,
             onProfilesDeleted: reload,
           )
@@ -2488,7 +2576,6 @@ class _HowMuchReviewCardState extends State<_HowMuchReviewCard> {
     ),
   );
 }
-
 
 class _FormFieldSpec {
   const _FormFieldSpec(

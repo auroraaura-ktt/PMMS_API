@@ -1,16 +1,36 @@
 import 'dart:async';
 
+import 'package:drift/native.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:pmms_flutter/guest/guest_database.dart';
+import 'package:pmms_flutter/guest/guest_repository.dart';
+import 'package:pmms_flutter/guest/guest_sync_service.dart';
 import 'package:pmms_flutter/main.dart';
 
 Future<void> _startPmmsWithoutNativeNotifications(
   WidgetTester tester,
   Api api,
 ) async {
-  await tester.pumpWidget(PmmsApp(api: api));
+  final database = GuestDatabase.forTesting(NativeDatabase.memory());
+  final repository = GuestRepository(database: database);
+  final syncService = GuestSyncService(
+    repository: repository,
+    client: MockClient((_) async => http.Response('{}', 200)),
+  );
+  addTearDown(() async {
+    syncService.stopAutoRetry();
+    await database.close();
+  });
+  await tester.pumpWidget(
+    PmmsApp(
+      api: api,
+      guestRepositoryOverride: repository,
+      guestSyncServiceOverride: syncService,
+    ),
+  );
   await tester.pump(const Duration(milliseconds: 1800));
   await tester.pump();
 }
@@ -185,7 +205,7 @@ void main() {
       await tester.tap(find.text('Sign in'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Dashboard · Setup'), findsOneWidget);
+      expect(find.byType(DashboardScreen), findsOneWidget);
       pendingSessionCheck.complete(
         http.Response(
           '{"error":"Authentication required."}',
@@ -194,7 +214,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Dashboard · Setup'), findsOneWidget);
+      expect(find.byType(DashboardScreen), findsOneWidget);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
@@ -246,7 +266,7 @@ void main() {
       await tester.tap(find.text('Sign in'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Dashboard · Setup'), findsOneWidget);
+      expect(find.byType(DashboardScreen), findsOneWidget);
       expect(
         requests.where((request) => request.url.path == '/api/v1/csrf/').length,
         1,

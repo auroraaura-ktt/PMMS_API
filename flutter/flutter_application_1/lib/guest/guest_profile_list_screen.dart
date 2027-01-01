@@ -13,17 +13,17 @@ import 'guest_widgets.dart';
 class GuestProfileListScreen extends StatefulWidget {
   const GuestProfileListScreen({
     super.key,
-    this._repository,
-    this._syncService,
+    this.repository,
+    this.syncService,
     this.postJson,
     this.onProfilesDeleted,
     this.embedded = false,
   });
 
-  final GuestRepository? _repository;
-  final GuestSyncService? _syncService;
+  final GuestRepository? repository;
+  final GuestSyncService? syncService;
   final Future<Map<String, dynamic>> Function(String, Map<String, dynamic>)?
-      postJson;
+  postJson;
   final VoidCallback? onProfilesDeleted;
   final bool embedded;
 
@@ -33,10 +33,9 @@ class GuestProfileListScreen extends StatefulWidget {
 
 class _GuestProfileListScreenState extends State<GuestProfileListScreen>
     with WidgetsBindingObserver {
-  late final GuestRepository _repository =
-      widget._repository ?? guestRepository;
+  late final GuestRepository _repository = widget.repository ?? guestRepository;
   late final GuestSyncService _syncService =
-      widget._syncService ?? guestSyncService;
+      widget.syncService ?? guestSyncService;
 
   List<GuestProfileSummary> _summaries = const [];
   bool _loading = true;
@@ -55,6 +54,7 @@ class _GuestProfileListScreenState extends State<GuestProfileListScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _syncService.syncState.removeListener(_onSyncStateChanged);
+    _syncService.stopAutoRetry();
     super.dispose();
   }
 

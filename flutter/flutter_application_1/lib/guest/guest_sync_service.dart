@@ -51,17 +51,23 @@ class GuestSyncService {
 
   bool _isSyncing = false;
   Timer? _retryTimer;
+  int _autoRetrySubscribers = 0;
 
   bool get isSyncing => _isSyncing;
 
   void startAutoRetry({Duration interval = const Duration(seconds: 45)}) {
-    _retryTimer?.cancel();
+    _autoRetrySubscribers++;
+    if (_retryTimer != null) return;
     _retryTimer = Timer.periodic(interval, (_) {
       unawaited(syncIfPending());
     });
   }
 
   void stopAutoRetry() {
+    if (_autoRetrySubscribers > 0) {
+      _autoRetrySubscribers--;
+    }
+    if (_autoRetrySubscribers > 0) return;
     _retryTimer?.cancel();
     _retryTimer = null;
   }
@@ -143,8 +149,9 @@ class GuestSyncService {
       final token = await _ensureGuestToken(installationUuid);
       final profilePayload = <Map<String, dynamic>>[];
       for (final profile in profileMap.values) {
-        final syncPeriodDays =
-            await repository.getAutoSyncFrequencyDays(profile.uuid);
+        final syncPeriodDays = await repository.getAutoSyncFrequencyDays(
+          profile.uuid,
+        );
         profilePayload.add({
           'uuid': profile.uuid,
           'name': profile.name,

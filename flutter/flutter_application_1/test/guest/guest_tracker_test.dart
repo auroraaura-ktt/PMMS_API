@@ -26,26 +26,35 @@ void main() {
       await db.close();
     });
 
-    test('creates profiles with and without opening balance and duplicate names', () async {
-      final p1 = await repo.createProfile(name: 'Daily Cash', openingBalance: 50000);
-      final p2 = await repo.createProfile(name: 'Daily Cash');
+    test(
+      'creates profiles with and without opening balance and duplicate names',
+      () async {
+        final p1 = await repo.createProfile(
+          name: 'Daily Cash',
+          openingBalance: 50000,
+        );
+        final p2 = await repo.createProfile(name: 'Daily Cash');
 
-      expect(p1.uuid, isNot(equals(p2.uuid)));
-      expect(p1.openingBalance, 50000);
-      expect(p2.openingBalance, 0);
-      expect(p1.syncStatus, 'pending');
+        expect(p1.uuid, isNot(equals(p2.uuid)));
+        expect(p1.openingBalance, 50000);
+        expect(p2.openingBalance, 0);
+        expect(p1.syncStatus, 'pending');
 
-      final summaries = await repo.getProfileSummaries();
-      expect(summaries.length, 2);
-      // Opening balance must NOT be treated as an income transaction.
-      final s1 = summaries.firstWhere((s) => s.profile.uuid == p1.uuid);
-      expect(s1.totalIncome, 0);
-      expect(s1.totalExpense, 0);
-      expect(s1.remainingBalance, 50000);
-    });
+        final summaries = await repo.getProfileSummaries();
+        expect(summaries.length, 2);
+        // Opening balance must NOT be treated as an income transaction.
+        final s1 = summaries.firstWhere((s) => s.profile.uuid == p1.uuid);
+        expect(s1.totalIncome, 0);
+        expect(s1.totalExpense, 0);
+        expect(s1.remainingBalance, 50000);
+      },
+    );
 
     test('records multiple same-day transactions, calculates balance, allows negative, edit & delete', () async {
-      final profile = await repo.createProfile(name: 'Shop', openingBalance: 10000);
+      final profile = await repo.createProfile(
+        name: 'Shop',
+        openingBalance: 10000,
+      );
       final day = DateTime(2026, 12, 27);
 
       final in1 = await repo.addTransaction(
@@ -99,7 +108,10 @@ void main() {
       summary = (await repo.getProfileSummary(profile.uuid))!;
       expect(summary.remainingBalance, 10000 + 25000 - 12000);
       final unsynced = await repo.getUnsyncedTransactions();
-      expect(unsynced.any((t) => t.uuid == out2.uuid && t.deletedAt != null), isTrue);
+      expect(
+        unsynced.any((t) => t.uuid == out2.uuid && t.deletedAt != null),
+        isTrue,
+      );
 
       // Grouping by date.
       final activeTxs = await repo.getTransactionsForProfile(profile.uuid);
@@ -123,94 +135,122 @@ void main() {
       await db.close();
     });
 
-    test('stays pending when offline, marks failed on HTTP 500, syncs on retry', () async {
-      final profile = await repo.createProfile(name: 'Offline Test', openingBalance: 1000);
-      final tx = await repo.addTransaction(
-        profileUuid: profile.uuid,
-        type: 'in',
-        amount: 5000,
-        note: 'Cash',
-        transactionDate: DateTime(2026, 12, 27),
-      );
+    test(
+      'stays pending when offline, marks failed on HTTP 500, syncs on retry',
+      () async {
+        final profile = await repo.createProfile(
+          name: 'Offline Test',
+          openingBalance: 1000,
+        );
+        final tx = await repo.addTransaction(
+          profileUuid: profile.uuid,
+          type: 'in',
+          amount: 5000,
+          note: 'Cash',
+          transactionDate: DateTime(2026, 12, 27),
+        );
 
-      // 1) Offline
-      final offlineSync = GuestSyncService(
-        repository: repo,
-        baseUri: Uri.parse('https://example.test/'),
-        client: MockClient((_) async => throw const SocketException('offline')),
-      );
-      final r1 = await offlineSync.syncNow();
-      expect(r1.state, GuestSyncState.offline);
-      expect((await repo.getUnsyncedProfiles()).single.syncStatus, 'pending');
-      expect((await repo.getUnsyncedTransactions()).single.syncStatus, 'pending');
+        // 1) Offline
+        final offlineSync = GuestSyncService(
+          repository: repo,
+          baseUri: Uri.parse('https://example.test/'),
+          client: MockClient(
+            (_) async => throw const SocketException('offline'),
+          ),
+        );
+        final r1 = await offlineSync.syncNow();
+        expect(r1.state, GuestSyncState.offline);
+        expect((await repo.getUnsyncedProfiles()).single.syncStatus, 'pending');
+        expect(
+          (await repo.getUnsyncedTransactions()).single.syncStatus,
+          'pending',
+        );
 
-      // 2) Server failure (500)
-      final failingSync = GuestSyncService(
-        repository: repo,
-        baseUri: Uri.parse('https://example.test/'),
-        client: MockClient((request) async {
-          if (request.url.path == '/api/v1/guest/register/') {
-            return http.Response(jsonEncode({'guestToken': 'tok-123'}), 201);
-          }
-          return http.Response(jsonEncode({'error': 'Server error'}), 500);
-        }),
-      );
-      final r2 = await failingSync.syncNow();
-      expect(r2.state, GuestSyncState.syncFailed);
-      expect((await repo.getUnsyncedProfiles()).single.syncStatus, 'failed');
+        // 2) Server failure (500)
+        final failingSync = GuestSyncService(
+          repository: repo,
+          baseUri: Uri.parse('https://example.test/'),
+          client: MockClient((request) async {
+            if (request.url.path == '/api/v1/guest/register/') {
+              return http.Response(jsonEncode({'guestToken': 'tok-123'}), 201);
+            }
+            return http.Response(jsonEncode({'error': 'Server error'}), 500);
+          }),
+        );
+        final r2 = await failingSync.syncNow();
+        expect(r2.state, GuestSyncState.syncFailed);
+        expect((await repo.getUnsyncedProfiles()).single.syncStatus, 'failed');
 
-      // 3) Retry succeeds and marks records synced only after server confirmation.
-      final okSync = GuestSyncService(
-        repository: repo,
-        baseUri: Uri.parse('https://example.test/'),
-        client: MockClient((request) async {
-          if (request.url.path == '/api/v1/guest/sync/') {
-            return http.Response(
-              jsonEncode({
-                'ok': true,
-                'syncedProfileUuids': [profile.uuid],
-                'syncedTransactionUuids': [tx.uuid],
-                'failedProfiles': [],
-                'failedTransactions': [],
-              }),
-              200,
-            );
-          }
-          return http.Response('{}', 404);
-        }),
-      );
-      final r3 = await okSync.syncNow();
-      expect(r3.state, GuestSyncState.synced);
-      expect(await repo.getUnsyncedProfiles(), isEmpty);
-      expect(await repo.getUnsyncedTransactions(), isEmpty);
-    });
+        // 3) Retry succeeds and marks records synced only after server confirmation.
+        final okSync = GuestSyncService(
+          repository: repo,
+          baseUri: Uri.parse('https://example.test/'),
+          client: MockClient((request) async {
+            if (request.url.path == '/api/v1/guest/sync/') {
+              return http.Response(
+                jsonEncode({
+                  'ok': true,
+                  'syncedProfileUuids': [profile.uuid],
+                  'syncedTransactionUuids': [tx.uuid],
+                  'failedProfiles': [],
+                  'failedTransactions': [],
+                }),
+                200,
+              );
+            }
+            return http.Response('{}', 404);
+          }),
+        );
+        final r3 = await okSync.syncNow();
+        expect(r3.state, GuestSyncState.synced);
+        expect(await repo.getUnsyncedProfiles(), isEmpty);
+        expect(await repo.getUnsyncedTransactions(), isEmpty);
+      },
+    );
   });
 
-  testWidgets('HomeScreen and LoginScreen show Quick Offline Money Tracker entry', (tester) async {
-    var tappedHome = false;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: HomeScreen(
-          onLogin: () {},
-          onRegister: () {},
-          onAdminLogin: () {},
-          onQuickTracker: () => tappedHome = true,
+  testWidgets(
+    'HomeScreen and LoginScreen show Quick Offline Money Tracker entry',
+    (tester) async {
+      final db = GuestDatabase.forTesting(NativeDatabase.memory());
+      final repository = GuestRepository(database: db);
+      final syncService = GuestSyncService(
+        repository: repository,
+        client: MockClient((_) async => http.Response('{}', 200)),
+      );
+      addTearDown(() async {
+        syncService.stopAutoRetry();
+        await db.close();
+      });
+      var tappedHome = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeScreen(
+            onLogin: () {},
+            onRegister: () {},
+            onAdminLogin: () {},
+            onQuickTracker: () => tappedHome = true,
+            repository: repository,
+            syncService: syncService,
+          ),
         ),
-      ),
-    );
-    expect(find.text('Quick Offline Money Tracker'), findsOneWidget);
-    await tester.tap(find.text('Quick Offline Money Tracker'));
-    expect(tappedHome, isTrue);
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Quick Offline Money Tracker'), findsOneWidget);
+      await tester.tap(find.text('Quick Offline Money Tracker'));
+      expect(tappedHome, isTrue);
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: LoginScreen(
-          api: Api(client: MockClient((_) async => http.Response('{}', 200))),
-          onLogin: (_) {},
-          onCancel: () {},
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LoginScreen(
+            api: Api(client: MockClient((_) async => http.Response('{}', 200))),
+            onLogin: (_) {},
+            onCancel: () {},
+          ),
         ),
-      ),
-    );
-    expect(find.text("PMMS by K's"), findsOneWidget);
-  });
+      );
+      await tester.pumpAndSettle();
+      expect(find.text("PMMS by K's"), findsOneWidget);
+    },
+  );
 }
