@@ -483,7 +483,7 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
   final navigatorKey = GlobalKey<NavigatorState>();
   Map<String, dynamic>? user;
   bool checking = true;
-  bool showLogin = false;
+  bool showLogin = true;
   bool registering = false;
   bool adminLogin = false;
   bool _showBrandIntro = true;
@@ -1333,7 +1333,7 @@ class HomeScreen extends StatelessWidget {
                                   OutlinedButton.icon(
                                     onPressed: onQuickTracker,
                                     icon: const Icon(Icons.wallet_outlined),
-                                    label: const Text('Offline Money Tracker'),
+                                    label: const Text('Quick Offline Money Tracker'),
                                   ),
                                 ],
                               ),
