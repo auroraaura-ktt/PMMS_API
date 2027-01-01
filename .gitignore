@@ -33,10 +33,10 @@ coverage/
 .vercel/
 
 # Flutter projects and distributable binaries are not part of the API repo
-/flutter/
-/flutter_ui/
-*.apk
-*.aab
+#/flutter/
+#/flutter_ui/
+#*.apk
+#*.aab
 
 # Local exports and duplicate working copies
 *.docx
@@ -50,3 +50,5 @@ coverage/
 /reports.html
 /pmms.css
 /.git.backup/
+**/.git.backup/
+*.hprof
