@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:pmms_flutter/guest/guest_database.dart';
+import 'package:pmms_flutter/guest/guest_create_profile_screen.dart';
 import 'package:pmms_flutter/guest/guest_models.dart';
 import 'package:pmms_flutter/guest/guest_repository.dart';
 import 'package:pmms_flutter/guest/guest_sync_service.dart';
@@ -53,10 +54,14 @@ void main() {
     test('stores the chosen Main Balance for the next import', () async {
       final profile = await repo.createProfile(name: 'Travel');
       await repo.setMainBalanceId(profile.uuid, 42);
+      await repo.setMainBalanceMonthId(profile.uuid, 84);
 
       expect(await repo.getMainBalanceId(profile.uuid), 42);
+      expect(await repo.getMainBalanceMonthId(profile.uuid), 84);
       await repo.setMainBalanceId(profile.uuid, null);
+      await repo.setMainBalanceMonthId(profile.uuid, null);
       expect(await repo.getMainBalanceId(profile.uuid), isNull);
+      expect(await repo.getMainBalanceMonthId(profile.uuid), isNull);
     });
 
     test('selects the current month from the chosen Main Balance', () {
@@ -81,6 +86,15 @@ void main() {
           now: DateTime(2026, 12, 12),
         )?['id'],
         44,
+      );
+      expect(
+        mainBalanceMonthFor(
+          months,
+          balanceId: 7,
+          selectedMonthId: 42,
+          now: DateTime(2026, 12, 12),
+        )?['id'],
+        42,
       );
     });
 
@@ -154,6 +168,71 @@ void main() {
       expect(groups.first.transactions.length, 3);
       expect(groups.first.transactions.first.uuid, in1.uuid);
     });
+  });
+
+  testWidgets('choosing a budget month updates its Main Balance', (
+    tester,
+  ) async {
+    final db = GuestDatabase.forTesting(NativeDatabase.memory());
+    final repository = GuestRepository(database: db);
+    addTearDown(db.close);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GuestCreateProfileScreen(
+          repository: repository,
+          getJson: (_) async => {
+            'months': [
+              {
+                'id': 54,
+                'year': 2026,
+                'month': 12,
+                'monthLabel': 'December 2026',
+                'balanceId': 8,
+              },
+              {
+                'id': 53,
+                'year': 2026,
+                'month': 11,
+                'monthLabel': 'November 2026',
+                'balanceId': 7,
+              },
+            ],
+            'balances': [
+              {'id': 8, 'name': 'December Wallet'},
+              {'id': 7, 'name': 'November Wallet'},
+            ],
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final dropdowns = find.byType(DropdownButtonFormField<int>);
+    expect(
+      tester.widget<DropdownButtonFormField<int>>(dropdowns.at(0)).initialValue,
+      54,
+    );
+    expect(
+      tester.widget<DropdownButtonFormField<int>>(dropdowns.at(1)).initialValue,
+      8,
+    );
+
+    await tester.tap(dropdowns.at(0));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('November 2026').last);
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.widget<DropdownButtonFormField<int>>(dropdowns.at(1)).initialValue,
+      7,
+    );
+    await tester.ensureVisible(dropdowns.at(1));
+    await tester.pumpAndSettle();
+    await tester.tap(dropdowns.at(1));
+    await tester.pumpAndSettle();
+    expect(find.text('November Wallet'), findsNWidgets(2));
+    expect(find.text('December Wallet'), findsNothing);
   });
 
   group('GuestSyncService offline, failure, and idempotent retry', () {

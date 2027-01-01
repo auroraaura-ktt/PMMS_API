@@ -812,9 +812,13 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
         final uuid = summary.profile.uuid;
         final balanceId = await _guestRepository.getMainBalanceId(uuid);
         if (balanceId == null) continue;
+        final selectedMonthId = await _guestRepository.getMainBalanceMonthId(
+          uuid,
+        );
         final targetMonth = mainBalanceMonthFor(
           months,
           balanceId: balanceId,
+          selectedMonthId: selectedMonthId,
           now: now,
         );
         if (targetMonth == null) {
@@ -1932,9 +1936,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
         final uuid = summary.profile.uuid;
         final balanceId = await _guestRepository.getMainBalanceId(uuid);
         if (balanceId == null) continue;
+        final selectedMonthId = await _guestRepository.getMainBalanceMonthId(
+          uuid,
+        );
         final month = mainBalanceMonthFor(
           months,
           balanceId: balanceId,
+          selectedMonthId: selectedMonthId,
           now: now,
         );
         if (month == null) {

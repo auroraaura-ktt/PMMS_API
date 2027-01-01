@@ -12,6 +12,8 @@ class GuestRepository {
   static const _lastSyncAtKey = 'last_sync_at';
   static const _lastSyncErrorKey = 'last_sync_error';
   static String _mainBalanceKey(String uuid) => 'quick_tracker_balance_$uuid';
+  static String _mainBalanceMonthKey(String uuid) =>
+      'quick_tracker_month_$uuid';
   static String _autoFrequencyKey(String uuid) =>
       'quick_tracker_frequency_$uuid';
   static String _autoSyncDateKey(String uuid) =>
@@ -103,6 +105,25 @@ class GuestRepository {
       throw ArgumentError('Main Balance identifier must be positive.');
     }
     await writeMetadata(key, balanceId.toString());
+  }
+
+  Future<int?> getMainBalanceMonthId(String profileUuid) async {
+    final value = await readMetadata(_mainBalanceMonthKey(profileUuid));
+    return int.tryParse(value ?? '');
+  }
+
+  Future<void> setMainBalanceMonthId(String profileUuid, int? monthId) async {
+    final key = _mainBalanceMonthKey(profileUuid);
+    if (monthId == null) {
+      await (database.delete(
+        database.guestMetadata,
+      )..where((row) => row.key.equals(key))).go();
+      return;
+    }
+    if (monthId <= 0) {
+      throw ArgumentError('Budget month identifier must be positive.');
+    }
+    await writeMetadata(key, monthId.toString());
   }
 
   Future<DateTime?> getAutoSyncDate(String profileUuid) async {

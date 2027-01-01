@@ -38,11 +38,24 @@ class _GuestCreateProfileScreenState extends State<GuestCreateProfileScreen> {
   DateTime _autoSyncDate = dateOnly(
     DateTime.now().add(const Duration(days: 5)),
   );
+  List<Map<String, dynamic>> _months = const [];
   List<Map<String, dynamic>> _mainBalances = const [];
+  int? _selectedMonthId;
   int? _selectedMainBalanceId;
   String? _mainBalanceLoadError;
 
   bool get _isEditing => widget.existingProfile != null;
+
+  List<Map<String, dynamic>> get _balancesForSelectedMonth {
+    final selectedMonth = _months
+        .where((month) => month['id'] == _selectedMonthId)
+        .firstOrNull;
+    final balanceId = selectedMonth?['balanceId'];
+    if (balanceId is! int) return const [];
+    return _mainBalances
+        .where((balance) => balance['id'] == balanceId)
+        .toList(growable: false);
+  }
 
   @override
   void initState() {
@@ -77,10 +90,10 @@ class _GuestCreateProfileScreenState extends State<GuestCreateProfileScreen> {
   Future<void> _loadMainBalances(GuestGetJson getJson) async {
     try {
       final response = await getJson('/api/v1/dashboard/');
-      final months = (response['months'] as List? ?? [])
+      final allMonths = (response['months'] as List? ?? [])
           .whereType<Map<String, dynamic>>()
           .toList(growable: false);
-      final availableBalanceIds = months
+      final availableBalanceIds = allMonths
           .map((month) => month['balanceId'])
           .whereType<int>()
           .toSet();
@@ -88,17 +101,29 @@ class _GuestCreateProfileScreenState extends State<GuestCreateProfileScreen> {
           .whereType<Map<String, dynamic>>()
           .where((balance) => availableBalanceIds.contains(balance['id']))
           .toList(growable: false);
+      final balancesById = {
+        for (final balance in balances) balance['id'] as int: balance,
+      };
+      final months = allMonths
+          .where((month) => balancesById.containsKey(month['balanceId']))
+          .toList(growable: false);
       final existingUuid = widget.existingProfile?.uuid;
       final savedBalanceId = existingUuid == null
           ? null
           : await widget.repository.getMainBalanceId(existingUuid);
+      final savedMonthId = existingUuid == null
+          ? null
+          : await widget.repository.getMainBalanceMonthId(existingUuid);
+      final selectedMonth =
+          months.where((month) => month['id'] == savedMonthId).firstOrNull ??
+          mainBalanceMonthFor(months, balanceId: savedBalanceId) ??
+          mainBalanceMonthFor(months);
       if (!mounted) return;
       setState(() {
+        _months = months;
         _mainBalances = balances;
-        _selectedMainBalanceId =
-            balances.any((balance) => balance['id'] == savedBalanceId)
-            ? savedBalanceId
-            : null;
+        _selectedMonthId = selectedMonth?['id'] as int?;
+        _selectedMainBalanceId = selectedMonth?['balanceId'] as int?;
       });
     } catch (error) {
       if (mounted) {
@@ -153,6 +178,10 @@ class _GuestCreateProfileScreenState extends State<GuestCreateProfileScreen> {
       await widget.repository.setMainBalanceId(
         saved.uuid,
         _selectedMainBalanceId,
+      );
+      await widget.repository.setMainBalanceMonthId(
+        saved.uuid,
+        _selectedMonthId,
       );
 
       // Save locally first; sync runs asynchronously without blocking offline use.
@@ -276,6 +305,42 @@ class _GuestCreateProfileScreenState extends State<GuestCreateProfileScreen> {
                             const SizedBox(height: 16),
                             if (widget.getJson != null) ...[
                               DropdownButtonFormField<int>(
+                                initialValue: _selectedMonthId,
+                                decoration: const InputDecoration(
+                                  labelText: 'Budget Month',
+                                  helperText: 'Choose the month for this profile’s Daily Expense import.',
+                                  prefixIcon: Icon(
+                                    Icons.calendar_month_outlined,
+                                  ),
+                                ),
+                                items: _months
+                                    .map(
+                                      (month) => DropdownMenuItem<int>(
+                                        value: month['id'] as int,
+                                        child: Text(
+                                          month['monthLabel']?.toString() ??
+                                              '${month['month']}/${month['year']}',
+                                        ),
+                                      ),
+                                    )
+                                    .toList(growable: false),
+                                onChanged: (value) {
+                                  final month = _months
+                                      .where((item) => item['id'] == value)
+                                      .firstOrNull;
+                                  setState(() {
+                                    _selectedMonthId = value;
+                                    _selectedMainBalanceId =
+                                        month?['balanceId'] as int?;
+                                  });
+                                },
+                                validator: (value) =>
+                                    _months.isNotEmpty && value == null
+                                    ? 'Choose a budget month.'
+                                    : null,
+                              ),
+                              const SizedBox(height: 16),
+                              DropdownButtonFormField<int>(
                                 initialValue: _selectedMainBalanceId,
                                 decoration: const InputDecoration(
                                   labelText: 'Main Balance',
@@ -284,7 +349,7 @@ class _GuestCreateProfileScreenState extends State<GuestCreateProfileScreen> {
                                     Icons.account_balance_outlined,
                                   ),
                                 ),
-                                items: _mainBalances
+                                items: _balancesForSelectedMonth
                                     .map(
                                       (balance) => DropdownMenuItem<int>(
                                         value: balance['id'] as int,
@@ -299,11 +364,12 @@ class _GuestCreateProfileScreenState extends State<GuestCreateProfileScreen> {
                                   () => _selectedMainBalanceId = value,
                                 ),
                                 validator: (value) =>
-                                    _mainBalances.isNotEmpty && value == null
+                                    _balancesForSelectedMonth.isNotEmpty &&
+                                        value == null
                                     ? 'Choose a Main Balance.'
                                     : null,
                               ),
-                              if (_mainBalances.isEmpty) ...[
+                              if (_months.isEmpty) ...[
                                 const SizedBox(height: 8),
                                 Text(
                                   _mainBalanceLoadError == null

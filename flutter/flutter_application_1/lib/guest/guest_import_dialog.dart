@@ -121,9 +121,13 @@ class _GuestImportDialogState extends State<GuestImportDialog> {
         final preferredBalanceId = await widget.repository.getMainBalanceId(
           s.profile.uuid,
         );
+        final preferredMonthId = await widget.repository.getMainBalanceMonthId(
+          s.profile.uuid,
+        );
         final selectedMonth = mainBalanceMonthFor(
           _existingMonths,
           balanceId: preferredBalanceId,
+          selectedMonthId: preferredMonthId,
         );
         _mergeTargets[s.profile.uuid] = selectedMonth?['id'] as int?;
         _importDates[s.profile.uuid] = _dateForMonth(selectedMonth);

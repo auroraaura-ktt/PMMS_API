@@ -7,8 +7,24 @@ typedef GuestGetJson = Future<Map<String, dynamic>> Function(String path);
 Map<String, dynamic>? mainBalanceMonthFor(
   List<Map<String, dynamic>> months, {
   int? balanceId,
+  int? selectedMonthId,
   DateTime? now,
 }) {
+  if (selectedMonthId != null) {
+    final selected = months
+        .where((month) => month['id'] == selectedMonthId)
+        .firstOrNull;
+    if (selected != null) {
+      final selectedBalanceId = selected['balanceId'];
+      final normalizedSelectedBalanceId = selectedBalanceId is int
+          ? selectedBalanceId
+          : int.tryParse(selectedBalanceId?.toString() ?? '');
+      if (balanceId == null || normalizedSelectedBalanceId == balanceId) {
+        return selected;
+      }
+    }
+  }
+
   final candidates = balanceId == null
       ? months
       : months

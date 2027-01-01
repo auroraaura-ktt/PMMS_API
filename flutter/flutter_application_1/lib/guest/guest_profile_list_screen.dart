@@ -138,7 +138,12 @@ class _GuestProfileListScreenState extends State<GuestProfileListScreen>
       final months = (dashboard['months'] as List? ?? [])
           .whereType<Map<String, dynamic>>()
           .toList(growable: false);
-      final targetMonth = mainBalanceMonthFor(months, balanceId: balanceId);
+      final selectedMonthId = await _repository.getMainBalanceMonthId(
+        profile.uuid,
+      );
+      final targetMonth =
+          months.where((month) => month['id'] == selectedMonthId).firstOrNull ??
+          mainBalanceMonthFor(months, balanceId: balanceId);
       if (targetMonth == null) {
         throw StateError('The selected Main Balance has no budget month.');
       }
