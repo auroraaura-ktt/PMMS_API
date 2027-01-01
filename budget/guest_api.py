@@ -242,13 +242,13 @@ def guest_sync(request):
             failed_profiles.append({"uuid": None, "error": "Invalid profile object."})
             continue
         prof_uuid = _valid_uuid(item.get("uuid"))
-        name = str(item.get("name") or "").strip()[:120]
+        name = str(item.get("name") or "")[:120]
         opening_balance = _parse_int(item.get("openingBalance"), default=0)
         created_at = _parse_iso_datetime(item.get("createdAt"), default_now=True)
         updated_at = _parse_iso_datetime(item.get("updatedAt"), default_now=True)
         deleted_at = _parse_iso_datetime(item.get("deletedAt"), default_now=False)
 
-        if not prof_uuid or not name or opening_balance is None or created_at is None or updated_at is None:
+        if not prof_uuid or not name.strip() or opening_balance is None or created_at is None or updated_at is None:
             failed_profiles.append(
                 {
                     "uuid": item.get("uuid"),
@@ -272,6 +272,19 @@ def guest_sync(request):
                         }
                     )
                     continue
+                if deleted_at is not None:
+                    logs = GuestImportLog.objects.filter(profile_uuid=prof_uuid)
+                    expense_ids = list(
+                        logs.exclude(daily_expense_id__isnull=True).values_list(
+                            "daily_expense_id", flat=True
+                        )
+                    )
+                    if expense_ids:
+                        DailyExpense.objects.filter(pk__in=expense_ids).delete()
+                    logs.delete()
+                    existing.delete()
+                    synced_profile_uuids.append(prof_uuid)
+                    continue
                 if updated_at >= existing.client_updated_at:
                     existing.name = name
                     existing.opening_balance = opening_balance
@@ -286,6 +299,15 @@ def guest_sync(request):
                             "updated_at",
                         ]
                     )
+                    if existing.imported_to_user_id and existing.imported_budget_month_id:
+                        _recalculate_profile_expense(
+                            existing.imported_to_user,
+                            existing,
+                            target_month=existing.imported_budget_month,
+                        )
+            elif deleted_at is not None:
+                synced_profile_uuids.append(prof_uuid)
+                continue
             else:
                 GuestProfile.objects.create(
                     uuid=prof_uuid,
@@ -328,6 +350,29 @@ def guest_sync(request):
                     "error": "Transaction requires valid uuid, profileUuid, type, positive integer amount, and date.",
                 }
             )
+            continue
+
+        if deleted_at is not None:
+            existing_tx = (
+                GuestTransaction.objects.select_related("profile")
+                .filter(uuid=tx_uuid)
+                .first()
+            )
+            if existing_tx is not None and existing_tx.profile.installation_id != installation.pk:
+                failed_transactions.append(
+                    {"uuid": tx_uuid, "error": "Transaction UUID belongs to another installation."}
+                )
+                continue
+            if existing_tx is not None:
+                profile = existing_tx.profile
+                existing_tx.delete()
+                if profile.imported_to_user_id and profile.imported_budget_month_id:
+                    _recalculate_profile_expense(
+                        profile.imported_to_user,
+                        profile,
+                        target_month=profile.imported_budget_month,
+                    )
+            synced_transaction_uuids.append(tx_uuid)
             continue
 
         profile = GuestProfile.objects.filter(
@@ -395,6 +440,12 @@ def guest_sync(request):
                     client_created_at=created_at,
                     client_updated_at=updated_at,
                     deleted_at=deleted_at,
+                )
+            if profile.imported_to_user_id and profile.imported_budget_month_id:
+                _recalculate_profile_expense(
+                    profile.imported_to_user,
+                    profile,
+                    target_month=profile.imported_budget_month,
                 )
         synced_transaction_uuids.append(tx_uuid)
 
@@ -530,6 +581,119 @@ def _ensure_import_category(month: BudgetMonth) -> BudgetCategory:
     return category
 
 
+def _get_or_create_user_installation(pocket) -> GuestInstallation:
+    installation = GuestInstallation.objects.filter(linked_user=pocket).first()
+    if installation is not None:
+        return installation
+    inst_uuid = f"acct-{hashlib.sha256(str(pocket.pk).encode('utf-8')).hexdigest()[:32]}"
+    installation, _ = GuestInstallation.objects.get_or_create(
+        installation_uuid=inst_uuid,
+        defaults={
+            "token_hash": _hash_token(secrets.token_urlsafe(32)),
+            "linked_user": pocket,
+        },
+    )
+    if installation.linked_user_id is None:
+        installation.linked_user = pocket
+        installation.save(update_fields=["linked_user"])
+    return installation
+
+
+def _compute_profile_totals(profile: GuestProfile) -> tuple[int, int, int]:
+    txs = profile.transactions.filter(deleted_at__isnull=True)
+    total_income = 0
+    total_expense = 0
+    for tx in txs:
+        if tx.transaction_type == GuestTransaction.TYPE_IN:
+            total_income += tx.amount
+        else:
+            total_expense += tx.amount
+    remaining = profile.opening_balance + total_income - total_expense
+    return total_income, total_expense, remaining
+
+
+def _recalculate_profile_expense(
+    pocket,
+    profile: GuestProfile,
+    *,
+    target_month: BudgetMonth | None = None,
+    import_date: date | None = None,
+) -> DailyExpense | None:
+    if pocket is None:
+        return None
+    prior_logs = GuestImportLog.objects.filter(user=pocket, profile_uuid=profile.uuid)
+    existing_expense = None
+    existing_log = prior_logs.exclude(daily_expense_id__isnull=True).first()
+    if existing_log and existing_log.daily_expense_id:
+        existing_expense = DailyExpense.objects.filter(pk=existing_log.daily_expense_id).first()
+
+    month = target_month or (existing_expense.budget_month if existing_expense else None) or profile.imported_budget_month
+    if month is None:
+        return None
+
+    # The Daily Expense row mirrors the profile's current remaining balance,
+    # including its opening balance and all income/expense entries.
+    _, _, total_balance = _compute_profile_totals(profile)
+    expense_date = import_date or (existing_expense.expense_date if existing_expense else None)
+    if expense_date is None or expense_date.year != month.year or expense_date.month != month.month:
+        today = timezone.localdate()
+        last_day = monthrange(month.year, month.month)[1]
+        expense_date = date(month.year, month.month, min(today.day, last_day))
+
+    import_category = _ensure_import_category(month)
+    profile_import_uuid = f"profile-{hashlib.sha256(profile.uuid.encode('utf-8')).hexdigest()[:56]}"
+
+    if existing_expense is not None and existing_expense.budget_month_id == month.pk:
+        existing_expense.category = import_category
+        existing_expense.expense_date = expense_date
+        existing_expense.amount = Decimal(str(abs(total_balance)))
+        existing_expense.note = profile.name
+        existing_expense.save(update_fields=["category", "expense_date", "amount", "note"])
+        expense = existing_expense
+    else:
+        prior_expense_ids = list(
+            prior_logs.exclude(daily_expense_id__isnull=True).values_list("daily_expense_id", flat=True)
+        )
+        if prior_expense_ids:
+            DailyExpense.objects.filter(pk__in=prior_expense_ids).delete()
+        prior_logs.delete()
+        expense = DailyExpense.objects.create(
+            budget_month=month,
+            sub_balance=None,
+            category=import_category,
+            expense_date=expense_date,
+            amount=Decimal(str(abs(total_balance))),
+            note=profile.name,
+        )
+        GuestImportLog.objects.create(
+            user=pocket,
+            profile_uuid=profile.uuid,
+            transaction_uuid=profile_import_uuid,
+            transaction_type=(
+                GuestTransaction.TYPE_OUT if total_balance >= 0 else GuestTransaction.TYPE_IN
+            ),
+            budget_month=month,
+            daily_expense_id=expense.pk,
+        )
+    return expense
+
+
+def _find_user_guest_profile(pocket, prof_uuid: str) -> GuestProfile | None:
+    profile = GuestProfile.objects.select_related("installation", "imported_budget_month").filter(
+        uuid=prof_uuid,
+        deleted_at__isnull=True,
+    ).first()
+    if profile is None:
+        return None
+    if profile.imported_to_user_id == pocket.pk:
+        return profile
+    if profile.installation.linked_user_id == pocket.pk:
+        return profile
+    if GuestImportLog.objects.filter(user=pocket, profile_uuid=prof_uuid).exists():
+        return profile
+    return None
+
+
 @api_login_required
 @require_POST
 def guest_import(request):
@@ -546,6 +710,13 @@ def guest_import(request):
     if not isinstance(raw_imports, list):
         return JsonResponse({"error": "imports must be a list."}, status=400)
 
+    inst_uuid = _valid_uuid(data.get("installationUuid"))
+    provided_installation = (
+        GuestInstallation.objects.filter(installation_uuid=inst_uuid).first()
+        if inst_uuid
+        else None
+    )
+
     results = []
     for entry in raw_imports:
         if not isinstance(entry, dict):
@@ -556,11 +727,11 @@ def guest_import(request):
         target_month_id = _parse_int(entry.get("targetBudgetMonthId"))
 
         prof_uuid = _valid_uuid(profile_data.get("uuid"))
-        name = str(profile_data.get("name") or "").strip()[:100]
+        name = str(profile_data.get("name") or "")[:120]
         opening_balance = _parse_int(profile_data.get("openingBalance"), default=0)
         created_at = _parse_iso_datetime(profile_data.get("createdAt"), default_now=True)
 
-        if not prof_uuid or not name or opening_balance is None:
+        if not prof_uuid or not name.strip() or opening_balance is None:
             results.append(
                 {
                     "profileUuid": profile_data.get("uuid"),
@@ -633,7 +804,6 @@ def guest_import(request):
                 )
                 continue
 
-            import_category = _ensure_import_category(target_month)
             import_date = _parse_iso_date(entry.get("importDate"))
             if (
                 import_date is None
@@ -649,71 +819,95 @@ def guest_import(request):
                 )
                 continue
 
-            # A profile is represented by one dated Main Balance expense. The
-            # original transactions stay together in the offline profile and
-            # can be opened from that expense in the app.
-            total_balance = opening_balance
+            # Ensure the Quick Tracker profile and all its individual entries
+            # are stored in the database so Daily Expense can display and manage them.
+            now = timezone.now()
+            if server_profile is None:
+                installation = provided_installation or _get_or_create_user_installation(pocket)
+                server_profile = GuestProfile.objects.create(
+                    uuid=prof_uuid,
+                    installation=installation,
+                    name=name,
+                    opening_balance=opening_balance,
+                    client_created_at=created_at or now,
+                    client_updated_at=_parse_iso_datetime(profile_data.get("updatedAt"), default_now=True) or now,
+                    imported_to_user=pocket,
+                    imported_budget_month=target_month,
+                    imported_at=now,
+                )
+            else:
+                if server_profile.imported_to_user_id not in (None, pocket.pk):
+                    results.append(
+                        {
+                            "profileUuid": prof_uuid,
+                            "ok": False,
+                            "error": "Profile belongs to another account.",
+                        }
+                    )
+                    continue
+                server_profile.name = name
+                server_profile.opening_balance = opening_balance
+                server_profile.imported_to_user = pocket
+                server_profile.imported_budget_month = target_month
+                server_profile.imported_at = now
+                server_profile.deleted_at = None
+                server_profile.save(
+                    update_fields=[
+                        "name",
+                        "opening_balance",
+                        "imported_to_user",
+                        "imported_budget_month",
+                        "imported_at",
+                        "deleted_at",
+                        "updated_at",
+                    ]
+                )
+
+            imported_tx_uuids: list[str] = []
             for tx in transactions_data:
-                if not isinstance(tx, dict) or tx.get("deletedAt"):
+                if not isinstance(tx, dict):
                     continue
                 tx_uuid = _valid_uuid(tx.get("uuid"))
+                if not tx_uuid:
+                    continue
+                if tx.get("deletedAt"):
+                    GuestTransaction.objects.filter(uuid=tx_uuid, profile=server_profile).delete()
+                    continue
                 tx_type = str(tx.get("type") or "").strip().lower()
                 amount = _parse_int(tx.get("amount"))
+                note = str(tx.get("note") or "").strip()[:255]
+                tx_date = _parse_iso_date(tx.get("transactionDate")) or import_date
+                tx_created_at = _parse_iso_datetime(tx.get("createdAt"), default_now=True) or now
+                tx_updated_at = _parse_iso_datetime(tx.get("updatedAt"), default_now=True) or now
                 if (
-                    not tx_uuid
-                    or tx_type not in (GuestTransaction.TYPE_IN, GuestTransaction.TYPE_OUT)
+                    tx_type not in (GuestTransaction.TYPE_IN, GuestTransaction.TYPE_OUT)
                     or amount is None
                     or amount <= 0
                 ):
                     continue
-                total_balance += amount if tx_type == GuestTransaction.TYPE_IN else -amount
+                GuestTransaction.objects.update_or_create(
+                    uuid=tx_uuid,
+                    defaults={
+                        "profile": server_profile,
+                        "transaction_type": tx_type,
+                        "amount": amount,
+                        "note": note,
+                        "transaction_date": tx_date,
+                        "client_created_at": tx_created_at,
+                        "client_updated_at": tx_updated_at,
+                        "deleted_at": None,
+                    },
+                )
+                imported_tx_uuids.append(tx_uuid)
 
-            profile_import_uuid = f"profile-{hashlib.sha256(prof_uuid.encode('utf-8')).hexdigest()[:56]}"
-            prior_logs = GuestImportLog.objects.filter(user=pocket, profile_uuid=prof_uuid)
-            prior_expense_ids = list(
-                prior_logs.exclude(daily_expense_id__isnull=True).values_list("daily_expense_id", flat=True)
+            expense = _recalculate_profile_expense(
+                pocket,
+                server_profile,
+                target_month=target_month,
+                import_date=import_date,
             )
-            if prior_expense_ids:
-                DailyExpense.objects.filter(pk__in=prior_expense_ids).delete()
-            prior_logs.delete()
-
-            imported_count = 0
-            skipped_duplicate_count = 0
-            imported_tx_uuids: list[str] = []
-            if total_balance != 0:
-                expense = DailyExpense.objects.create(
-                    budget_month=target_month,
-                    sub_balance=None,
-                    category=import_category,
-                    expense_date=import_date,
-                    amount=Decimal(str(total_balance)),
-                    note=f"Offline tracker · {name} · {prof_uuid}"[:255],
-                )
-                GuestImportLog.objects.create(
-                    user=pocket,
-                    profile_uuid=prof_uuid,
-                    transaction_uuid=profile_import_uuid,
-                    transaction_type=(
-                        GuestTransaction.TYPE_OUT if total_balance > 0 else GuestTransaction.TYPE_IN
-                    ),
-                    budget_month=target_month,
-                    daily_expense_id=expense.pk,
-                )
-                imported_count = 1
-                imported_tx_uuids = [profile_import_uuid]
-
-            if server_profile is not None:
-                server_profile.imported_to_user = pocket
-                server_profile.imported_budget_month = target_month
-                server_profile.imported_at = timezone.now()
-                server_profile.save(
-                    update_fields=[
-                        "imported_to_user",
-                        "imported_budget_month",
-                        "imported_at",
-                        "updated_at",
-                    ]
-                )
+            profile_import_uuid = f"profile-{hashlib.sha256(prof_uuid.encode('utf-8')).hexdigest()[:56]}"
+            imported_count = 1 if expense is not None else 0
 
             results.append(
                 {
@@ -721,10 +915,201 @@ def guest_import(request):
                     "ok": True,
                     "action": action,
                     "budgetMonthId": target_month.pk,
+                    "dailyExpenseId": expense.pk if expense else None,
                     "importedCount": imported_count,
-                    "skippedDuplicateCount": skipped_duplicate_count,
-                    "importedTransactionUuids": imported_tx_uuids,
+                    "skippedDuplicateCount": 0,
+                    "importedTransactionUuids": [profile_import_uuid, *imported_tx_uuids],
                 }
             )
 
     return JsonResponse({"ok": all(r.get("ok") for r in results), "results": results})
+
+
+@api_login_required
+@require_GET
+def guest_profile_detail(request, profile_uuid: str):
+    """Return full database details for a Quick Tracker profile (for Daily Expense Details View)."""
+    pocket = _pocket_user(request)
+    if pocket is None:
+        return JsonResponse({"error": "Pocket profile not found."}, status=404)
+
+    prof_uuid = _valid_uuid(profile_uuid)
+    if not prof_uuid:
+        return JsonResponse({"error": "Invalid profile UUID."}, status=400)
+
+    profile = _find_user_guest_profile(pocket, prof_uuid)
+    if profile is None:
+        return JsonResponse({"error": "Quick Tracker profile not found."}, status=404)
+
+    total_income, total_expense, remaining = _compute_profile_totals(profile)
+    txs = profile.transactions.filter(deleted_at__isnull=True).order_by(
+        "-transaction_date", "-client_created_at", "-id"
+    )
+    return JsonResponse(
+        {
+            "profile": {
+                **_serialize_profile(profile),
+                "totalIncome": total_income,
+                "totalExpense": total_expense,
+                "remainingBalance": remaining,
+                "budgetMonthId": profile.imported_budget_month_id,
+            },
+            "transactions": [_serialize_transaction(t) for t in txs],
+        }
+    )
+
+
+@api_login_required
+@require_POST
+def guest_profile_entry_action(request, profile_uuid: str):
+    """Create, update, or delete an individual entry in a Quick Tracker profile from Daily Expense."""
+    pocket = _pocket_user(request)
+    if pocket is None:
+        return JsonResponse({"error": "Pocket profile not found."}, status=404)
+
+    prof_uuid = _valid_uuid(profile_uuid)
+    if not prof_uuid:
+        return JsonResponse({"error": "Invalid profile UUID."}, status=400)
+
+    profile = _find_user_guest_profile(pocket, prof_uuid)
+    if profile is None:
+        return JsonResponse({"error": "Quick Tracker profile not found."}, status=404)
+
+    data, error = _parse_json_body(request)
+    if error is not None:
+        return error
+
+    action = str(data.get("action") or "").strip().lower()
+    now = timezone.now()
+
+    with transaction.atomic():
+        if action == "create":
+            tx_uuid = _valid_uuid(data.get("uuid")) or f"tx-{secrets.token_hex(16)}"
+            tx_type = str(data.get("type") or "").strip().lower()
+            amount = _parse_int(data.get("amount"))
+            note = str(data.get("note") or "").strip()[:255]
+            tx_date = _parse_iso_date(data.get("transactionDate")) or timezone.localdate()
+            if tx_type not in (GuestTransaction.TYPE_IN, GuestTransaction.TYPE_OUT) or amount is None or amount <= 0:
+                return JsonResponse({"error": "Provide a valid type ('in' or 'out') and positive amount."}, status=400)
+            tx = GuestTransaction.objects.create(
+                uuid=tx_uuid,
+                profile=profile,
+                transaction_type=tx_type,
+                amount=amount,
+                note=note,
+                transaction_date=tx_date,
+                client_created_at=now,
+                client_updated_at=now,
+            )
+            profile.client_updated_at = now
+            profile.save(update_fields=["client_updated_at", "updated_at"])
+            _recalculate_profile_expense(pocket, profile)
+            total_income, total_expense, remaining = _compute_profile_totals(profile)
+            return JsonResponse(
+                {
+                    "ok": True,
+                    "transaction": _serialize_transaction(tx),
+                    "totalIncome": total_income,
+                    "totalExpense": total_expense,
+                    "remainingBalance": remaining,
+                },
+                status=201,
+            )
+
+        if action == "update":
+            tx_uuid = _valid_uuid(data.get("uuid"))
+            if not tx_uuid:
+                return JsonResponse({"error": "A valid transaction uuid is required."}, status=400)
+            tx = GuestTransaction.objects.filter(uuid=tx_uuid, profile=profile).first()
+            if tx is None:
+                return JsonResponse({"error": "Entry not found."}, status=404)
+            tx_type = str(data.get("type") or tx.transaction_type).strip().lower()
+            amount = _parse_int(data.get("amount"), default=tx.amount)
+            note = str(data.get("note") if "note" in data else tx.note).strip()[:255]
+            tx_date = _parse_iso_date(data.get("transactionDate")) or tx.transaction_date
+            if tx_type not in (GuestTransaction.TYPE_IN, GuestTransaction.TYPE_OUT) or amount is None or amount <= 0:
+                return JsonResponse({"error": "Provide a valid type ('in' or 'out') and positive amount."}, status=400)
+            tx.transaction_type = tx_type
+            tx.amount = amount
+            tx.note = note
+            tx.transaction_date = tx_date
+            tx.client_updated_at = now
+            tx.save(
+                update_fields=[
+                    "transaction_type",
+                    "amount",
+                    "note",
+                    "transaction_date",
+                    "client_updated_at",
+                    "updated_at",
+                ]
+            )
+            profile.client_updated_at = now
+            profile.save(update_fields=["client_updated_at", "updated_at"])
+            _recalculate_profile_expense(pocket, profile)
+            total_income, total_expense, remaining = _compute_profile_totals(profile)
+            return JsonResponse(
+                {
+                    "ok": True,
+                    "transaction": _serialize_transaction(tx),
+                    "totalIncome": total_income,
+                    "totalExpense": total_expense,
+                    "remainingBalance": remaining,
+                }
+            )
+
+        if action == "delete":
+            tx_uuid = _valid_uuid(data.get("uuid"))
+            if not tx_uuid:
+                return JsonResponse({"error": "A valid transaction uuid is required."}, status=400)
+            deleted, _ = GuestTransaction.objects.filter(uuid=tx_uuid, profile=profile).delete()
+            if not deleted:
+                return JsonResponse({"error": "Entry not found."}, status=404)
+            profile.client_updated_at = now
+            profile.save(update_fields=["client_updated_at", "updated_at"])
+            _recalculate_profile_expense(pocket, profile)
+            total_income, total_expense, remaining = _compute_profile_totals(profile)
+            return JsonResponse(
+                {
+                    "ok": True,
+                    "totalIncome": total_income,
+                    "totalExpense": total_expense,
+                    "remainingBalance": remaining,
+                }
+            )
+
+    return JsonResponse({"error": f"Unsupported action: {action}"}, status=400)
+
+
+@api_login_required
+@require_POST
+def guest_profile_delete(request, profile_uuid: str):
+    """Permanently delete a Quick Tracker profile and ALL associated database records."""
+    pocket = _pocket_user(request)
+    if pocket is None:
+        return JsonResponse({"error": "Pocket profile not found."}, status=404)
+
+    prof_uuid = _valid_uuid(profile_uuid)
+    if not prof_uuid:
+        return JsonResponse({"error": "Invalid profile UUID."}, status=400)
+
+    with transaction.atomic():
+        profile = _find_user_guest_profile(pocket, prof_uuid)
+        logs = GuestImportLog.objects.filter(user=pocket, profile_uuid=prof_uuid)
+        if profile is None and not logs.exists():
+            return JsonResponse({"error": "Quick Tracker profile not found."}, status=404)
+
+        all_logs = GuestImportLog.objects.filter(user=pocket, profile_uuid=prof_uuid)
+        expense_ids = list(
+            all_logs.exclude(daily_expense_id__isnull=True).values_list(
+                "daily_expense_id", flat=True
+            )
+        )
+        if expense_ids:
+            DailyExpense.objects.filter(pk__in=expense_ids).delete()
+        all_logs.delete()
+        if profile is not None and profile.imported_to_user_id == pocket.pk:
+            profile.transactions.all().delete()
+            profile.delete()
+
+    return JsonResponse({"ok": True, "deletedProfileUuid": prof_uuid})

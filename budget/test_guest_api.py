@@ -178,12 +178,12 @@ class GuestTrackerApiTests(TestCase):
         self.assertTrue(res3.json()["ok"])
 
         tx2 = GuestTransaction.objects.get(uuid="tx-uuid-2")
-        tx3 = GuestTransaction.objects.get(uuid="tx-uuid-3")
         self.assertEqual(tx2.amount, 12000)
         self.assertEqual(tx2.note, "Lunch updated")
-        self.assertIsNotNone(tx3.deleted_at)
+        # Deleted transactions are permanently removed from the database.
+        self.assertFalse(GuestTransaction.objects.filter(uuid="tx-uuid-3").exists())
 
-        # GET excludes soft-deleted by default.
+        # GET excludes deleted entries.
         fetch = self.client.get(
             "/api/v1/guest/profiles/",
             secure=True,
@@ -288,6 +288,8 @@ class GuestTrackerApiTests(TestCase):
             "imports": [
                 {
                     "action": "create_new",
+                    "targetBudgetMonthId": preview_res.json()["existingMonths"][0]["id"],
+                    "importDate": "2026-12-10",
                     "profile": {
                         "uuid": "imp-prof-uuid-1",
                         "name": "Trip Fund",
@@ -325,21 +327,18 @@ class GuestTrackerApiTests(TestCase):
         )
         self.assertEqual(imp1.status_code, 200)
         r1 = imp1.json()["results"][0]
-        self.assertTrue(r1["ok"])
-        self.assertEqual(r1["importedCount"], 2)
-        self.assertEqual(r1["skippedDuplicateCount"], 0)
-        self.assertEqual(BudgetMonth.objects.filter(user=self.pocket).count(), 2)
-        self.assertEqual(
-            InputBalance.objects.filter(
-                budget_month_id=r1["budgetMonthId"], category="Money In (Guest)"
-            ).count(),
-            1,
-        )
-        total_inputs_after_first = InputBalance.objects.count()
+        self.assertTrue(r1["ok"], r1)
+        self.assertEqual(r1["importedCount"], 1)
+        self.assertEqual(BudgetMonth.objects.filter(user=self.pocket).count(), 1)
         self.assertEqual(DailyExpense.objects.count(), 1)
-        self.assertEqual(GuestImportLog.objects.filter(user=self.pocket).count(), 2)
+        synced = DailyExpense.objects.first()
+        self.assertEqual(synced.note, "Trip Fund")
+        self.assertEqual(synced.amount, 31000)
+        self.assertEqual(GuestProfile.objects.filter(uuid="imp-prof-uuid-1").count(), 1)
+        self.assertEqual(GuestTransaction.objects.filter(profile__uuid="imp-prof-uuid-1").count(), 2)
+        self.assertEqual(GuestImportLog.objects.filter(user=self.pocket).count(), 1)
 
-        # Retry import -> completely idempotent, zero duplicates.
+        # Retry import -> completely idempotent, zero duplicate expenses or transactions.
         imp2 = self.client.post(
             "/api/v1/guest/import/",
             data=json.dumps(import_payload),
@@ -350,9 +349,7 @@ class GuestTrackerApiTests(TestCase):
             HTTP_X_CSRFTOKEN=csrf_token,
         )
         self.assertEqual(imp2.status_code, 200)
-        r2 = imp2.json()["results"][0]
-        self.assertEqual(r2["importedCount"], 0)
-        self.assertEqual(r2["skippedDuplicateCount"], 2)
-        self.assertEqual(BudgetMonth.objects.filter(user=self.pocket).count(), 2)
-        self.assertEqual(InputBalance.objects.count(), total_inputs_after_first)
+        self.assertTrue(imp2.json()["results"][0]["ok"])
         self.assertEqual(DailyExpense.objects.count(), 1)
+        self.assertEqual(GuestTransaction.objects.filter(profile__uuid="imp-prof-uuid-1").count(), 2)
+        self.assertEqual(BudgetMonth.objects.filter(user=self.pocket).count(), 1)

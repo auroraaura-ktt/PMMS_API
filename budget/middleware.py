@@ -32,6 +32,8 @@ class NotificationMiddleware:
     _SKIP_PATHS = {
         "/api/v1/auth/login/",
         "/api/v1/auth/register/",
+        "/api/v1/auth/passkeys/login/",
+        "/api/v1/auth/passkeys/register/",
         "/api/v1/guest/register/",
         "/api/v1/guest/sync/",
         "/api/v1/push/register/",

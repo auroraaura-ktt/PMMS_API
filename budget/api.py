@@ -194,6 +194,7 @@ def passkey_authentication_options(request):
             "expires_at": (timezone.now() + timedelta(minutes=5)).timestamp(),
         }
         request.session.modified = True
+        request.session.save()
         options = generate(
             rp_id=settings.WEBAUTHN_RP_ID,
             challenge=challenge,
@@ -253,7 +254,12 @@ def passkey_authenticate(request):
         )
         passkey.sign_count = verified.new_sign_count
         passkey.save(update_fields=["sign_count"])
-        login(request, passkey.user)
+        backend = (
+            getattr(settings, "AUTHENTICATION_BACKENDS", None)
+            or ["django.contrib.auth.backends.ModelBackend"]
+        )[0]
+        login(request, passkey.user, backend=backend)
+        request.session.save()
         pocket = _pocket_user(request)
         return JsonResponse({
             "ok": True,
@@ -649,8 +655,27 @@ def dashboard_action(request):
         return JsonResponse({"errors": _errors(form)}, status=400)
 
     if action == "create_budget":
-        form = BudgetMonthForm(request.POST)
-        form.fields["balance"].queryset = pocket.balances.all()
+        data = request.POST.copy()
+        if "total_money" in data and isinstance(data["total_money"], str):
+            data["total_money"] = data["total_money"].replace(",", "").strip()
+        if "year" in data and isinstance(data["year"], str):
+            data["year"] = data["year"].strip()
+        if "month" in data and isinstance(data["month"], str):
+            raw_month = data["month"].strip()
+            if raw_month and not raw_month.isdigit():
+                for idx, mname in enumerate(settings.MONTH_NAMES):
+                    if idx > 0 and mname.lower().startswith(raw_month.lower()):
+                        raw_month = str(idx)
+                        break
+            data["month"] = raw_month
+        if not data.get("balance"):
+            default_balance = pocket.balances.first()
+            if default_balance is None:
+                default_balance = Balance.objects.create(user=pocket, name="Main Wallet")
+            data["balance"] = str(default_balance.pk)
+        if not data.get("category") or not str(data.get("category")).strip():
+            data["category"] = "General"
+        form = BudgetMonthForm(data, balance_qs=pocket.balances.all())
         if form.is_valid():
             month = form.save(commit=False)
             month.user = pocket
@@ -792,8 +817,32 @@ def dashboard_action(request):
         ).first()
         if expense is None:
             return JsonResponse({"error": "Expense not found."}, status=404)
-        expense.delete()
-        return JsonResponse({"ok": True})
+        delete_profile = str(request.POST.get("delete_profile") or "").strip().lower() in (
+            "1", "true", "yes"
+        )
+        linked_logs = GuestImportLog.objects.filter(
+            user=pocket, daily_expense_id=expense.pk
+        )
+        linked_profile_uuids = list(
+            linked_logs.values_list("profile_uuid", flat=True).distinct()
+        )
+        if delete_profile and linked_profile_uuids:
+            from budget.models import GuestProfile
+
+            all_logs = GuestImportLog.objects.filter(profile_uuid__in=linked_profile_uuids)
+            other_expense_ids = list(
+                all_logs.exclude(daily_expense_id__isnull=True).values_list(
+                    "daily_expense_id", flat=True
+                )
+            )
+            if other_expense_ids:
+                DailyExpense.objects.filter(pk__in=other_expense_ids).delete()
+            all_logs.delete()
+            GuestProfile.objects.filter(uuid__in=linked_profile_uuids).delete()
+        else:
+            linked_logs.delete()
+            expense.delete()
+        return JsonResponse({"ok": True, "deletedProfileUuids": linked_profile_uuids if delete_profile else []})
 
     if action == "finish_month":
         month = BudgetMonth.objects.filter(
@@ -925,6 +974,15 @@ def month_detail(request, month_id):
             daily_expense_id__isnull=False,
         ).values("daily_expense_id", "profile_uuid")
     }
+    imported_profile_names = {}
+    if imported_profile_by_expense:
+        from budget.models import GuestProfile
+
+        imported_profile_names = dict(
+            GuestProfile.objects.filter(
+                uuid__in=imported_profile_by_expense.values()
+            ).values_list("uuid", "name")
+        )
     expenses = [
         {
             "id": item.pk,
@@ -935,6 +993,11 @@ def month_detail(request, month_id):
             "amount": str(item.amount),
             "note": item.note,
             "source_profile_uuid": imported_profile_by_expense.get(item.pk),
+            "quick_tracker_profile_name": (
+                imported_profile_names.get(imported_profile_by_expense[item.pk], item.note)
+                if item.pk in imported_profile_by_expense
+                else None
+            ),
         }
         for item in month.expenses.select_related("category").order_by("-expense_date", "-id")
     ]
