@@ -8,6 +8,7 @@ from django.test import Client, TestCase
 
 from budget.models import (
     Balance,
+    BudgetCategory,
     BudgetMonth,
     DailyExpense,
     GuestImportLog,
@@ -16,6 +17,7 @@ from budget.models import (
     GuestTransaction,
     PocketUser,
 )
+from budget.services.report_service import generate_monthly_report
 
 
 class QuickTrackerRequirementsTests(TestCase):
@@ -71,6 +73,7 @@ class QuickTrackerRequirementsTests(TestCase):
                             "uuid": "qt-prof-crud-1",
                             "name": exact_name,
                             "openingBalance": 10000,
+                            "syncPeriodDays": 3,
                             "createdAt": "2026-12-15T08:00:00Z",
                         },
                         "transactions": [
@@ -99,6 +102,7 @@ class QuickTrackerRequirementsTests(TestCase):
         # Exact name preserved & all records persisted in DB.
         profile = GuestProfile.objects.get(uuid="qt-prof-crud-1")
         self.assertEqual(profile.name, exact_name)
+        self.assertEqual(profile.sync_period_days, 3)
         self.assertEqual(GuestTransaction.objects.filter(profile=profile).count(), 2)
         expense = DailyExpense.objects.get(budget_month=self.month)
         self.assertEqual(expense.note, exact_name)
@@ -175,6 +179,34 @@ class QuickTrackerRequirementsTests(TestCase):
         self.assertFalse(GuestTransaction.objects.filter(profile__uuid="qt-prof-crud-1").exists())
         self.assertFalse(GuestImportLog.objects.filter(profile_uuid="qt-prof-crud-1").exists())
         self.assertFalse(DailyExpense.objects.filter(budget_month=self.month).exists())
+
+    def test_zero_budget_category_and_zero_expense_are_excluded_from_reports(self):
+        BudgetCategory.objects.create(
+            budget_month=self.month,
+            name="Zero Category",
+            estimated_amount=0,
+            period_index=None,
+        )
+        category = BudgetCategory.objects.create(
+            budget_month=self.month,
+            name="Zero Expense Category",
+            estimated_amount=1000,
+            period_index=None,
+        )
+        DailyExpense.objects.create(
+            budget_month=self.month,
+            category=category,
+            expense_date=date(2026, 12, 15),
+            amount=0,
+            note="Should not report",
+        )
+
+        report = generate_monthly_report(self.month.pk)
+        report_category_names = [item.category_name for item in report.period_reports]
+
+        self.assertNotIn("Zero Category", report_category_names)
+        self.assertEqual(report.direct_actual_spent, 0)
+        self.assertEqual(report.main_transaction_count, 0)
 
     def test_create_main_balance_handles_commas_month_name_and_missing_wallet_group(self):
         # Remove existing wallet groups to test automatic fallback.

@@ -260,9 +260,15 @@ def passkey_authenticate(request):
         )[0]
         login(request, passkey.user, backend=backend)
         request.session.save()
+        request.session["passkey_authenticated"] = True
+        request.session["authenticated_via"] = "passkey"
+        request.session.modified = True
+        request.session.save()
         pocket = _pocket_user(request)
         return JsonResponse({
             "ok": True,
+            "authenticated": True,
+            "authenticationMethod": "passkey",
             "user": {
                 "username": passkey.user.username,
                 "isStaff": passkey.user.is_staff,

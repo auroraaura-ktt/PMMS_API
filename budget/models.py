@@ -534,6 +534,7 @@ class GuestProfile(models.Model):
     )
     name = models.CharField(max_length=120)
     opening_balance = models.BigIntegerField(default=0)
+    sync_period_days = models.PositiveSmallIntegerField(default=5)
     client_created_at = models.DateTimeField()
     client_updated_at = models.DateTimeField()
     deleted_at = models.DateTimeField(null=True, blank=True)

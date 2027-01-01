@@ -94,6 +94,13 @@ def _parse_int(value, *, default=None) -> int | None:
     return None
 
 
+def _parse_sync_period(value) -> int:
+    period = _parse_int(value, default=5)
+    if period not in (1, 2, 3, 4, 5):
+        return 5
+    return period
+
+
 def _authenticate_guest(request, data: dict | None = None):
     installation_uuid = _valid_uuid(
         request.headers.get("X-Guest-Installation")
@@ -133,6 +140,8 @@ def _serialize_profile(profile: GuestProfile) -> dict:
         "uuid": profile.uuid,
         "name": profile.name,
         "openingBalance": profile.opening_balance,
+        "syncPeriodDays": profile.sync_period_days,
+        "mainBalanceId": profile.imported_budget_month_id,
         "createdAt": profile.client_created_at.isoformat(),
         "updatedAt": profile.client_updated_at.isoformat(),
         "deletedAt": profile.deleted_at.isoformat() if profile.deleted_at else None,
@@ -244,6 +253,11 @@ def guest_sync(request):
         prof_uuid = _valid_uuid(item.get("uuid"))
         name = str(item.get("name") or "")[:120]
         opening_balance = _parse_int(item.get("openingBalance"), default=0)
+        sync_period = _parse_sync_period(
+            item.get("syncPeriodDays")
+            if "syncPeriodDays" in item
+            else item.get("syncPeriod")
+        )
         created_at = _parse_iso_datetime(item.get("createdAt"), default_now=True)
         updated_at = _parse_iso_datetime(item.get("updatedAt"), default_now=True)
         deleted_at = _parse_iso_datetime(item.get("deletedAt"), default_now=False)
@@ -288,12 +302,14 @@ def guest_sync(request):
                 if updated_at >= existing.client_updated_at:
                     existing.name = name
                     existing.opening_balance = opening_balance
+                    existing.sync_period_days = sync_period
                     existing.client_updated_at = updated_at
                     existing.deleted_at = deleted_at
                     existing.save(
                         update_fields=[
                             "name",
                             "opening_balance",
+                            "sync_period_days",
                             "client_updated_at",
                             "deleted_at",
                             "updated_at",
@@ -314,6 +330,7 @@ def guest_sync(request):
                     installation=installation,
                     name=name,
                     opening_balance=opening_balance,
+                    sync_period_days=sync_period,
                     client_created_at=created_at,
                     client_updated_at=updated_at,
                     deleted_at=deleted_at,
@@ -729,6 +746,11 @@ def guest_import(request):
         prof_uuid = _valid_uuid(profile_data.get("uuid"))
         name = str(profile_data.get("name") or "")[:120]
         opening_balance = _parse_int(profile_data.get("openingBalance"), default=0)
+        sync_period = _parse_sync_period(
+            profile_data.get("syncPeriodDays")
+            if "syncPeriodDays" in profile_data
+            else profile_data.get("syncPeriod")
+        )
         created_at = _parse_iso_datetime(profile_data.get("createdAt"), default_now=True)
 
         if not prof_uuid or not name.strip() or opening_balance is None:
@@ -829,6 +851,7 @@ def guest_import(request):
                     installation=installation,
                     name=name,
                     opening_balance=opening_balance,
+                    sync_period_days=sync_period,
                     client_created_at=created_at or now,
                     client_updated_at=_parse_iso_datetime(profile_data.get("updatedAt"), default_now=True) or now,
                     imported_to_user=pocket,
@@ -847,6 +870,7 @@ def guest_import(request):
                     continue
                 server_profile.name = name
                 server_profile.opening_balance = opening_balance
+                server_profile.sync_period_days = sync_period
                 server_profile.imported_to_user = pocket
                 server_profile.imported_budget_month = target_month
                 server_profile.imported_at = now
@@ -855,6 +879,7 @@ def guest_import(request):
                     update_fields=[
                         "name",
                         "opening_balance",
+                        "sync_period_days",
                         "imported_to_user",
                         "imported_budget_month",
                         "imported_at",
