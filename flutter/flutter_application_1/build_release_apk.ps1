@@ -25,6 +25,10 @@ if (-not (Test-Path -LiteralPath $AndroidSigningKeyPath -PathType Leaf)) {
     throw "Android signing key was not found at $AndroidSigningKeyPath. Use the key whose SHA-256 fingerprint is registered by the PMMS API."
 }
 Copy-Item -LiteralPath $AndroidSigningKeyPath -Destination (Join-Path $androidUserHome "debug.keystore") -Force
+$gradleAndroidHome = Join-Path $javaHome ".android"
+New-Item -ItemType Directory -Path $gradleAndroidHome -Force | Out-Null
+# Android Gradle Plugin resolves its default debug signing key from Java's user.home.
+Copy-Item -LiteralPath $AndroidSigningKeyPath -Destination (Join-Path $gradleAndroidHome "debug.keystore") -Force
 
 $env:PUB_CACHE = $pubCache
 $env:GRADLE_USER_HOME = $gradleHome

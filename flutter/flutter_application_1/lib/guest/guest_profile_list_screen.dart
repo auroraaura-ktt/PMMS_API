@@ -16,6 +16,8 @@ class GuestProfileListScreen extends StatefulWidget {
     this.repository,
     this.syncService,
     this.postJson,
+    this.getJson,
+    this.username,
     this.onProfilesDeleted,
     this.embedded = false,
   });
@@ -24,6 +26,8 @@ class GuestProfileListScreen extends StatefulWidget {
   final GuestSyncService? syncService;
   final Future<Map<String, dynamic>> Function(String, Map<String, dynamic>)?
   postJson;
+  final GuestGetJson? getJson;
+  final String? username;
   final VoidCallback? onProfilesDeleted;
   final bool embedded;
 
@@ -102,10 +106,12 @@ class _GuestProfileListScreenState extends State<GuestProfileListScreen>
         builder: (_) => GuestCreateProfileScreen(
           repository: _repository,
           syncService: _syncService,
+          getJson: widget.getJson,
         ),
       ),
     );
     if (created != null && mounted) {
+      await _importCreatedProfile(created);
       await _loadProfiles();
       if (!mounted) return;
       await Navigator.of(context).push(
@@ -118,6 +124,101 @@ class _GuestProfileListScreenState extends State<GuestProfileListScreen>
         ),
       );
       await _loadProfiles();
+    }
+  }
+
+  Future<void> _importCreatedProfile(GuestProfile profile) async {
+    final getJson = widget.getJson;
+    final postJson = widget.postJson;
+    final balanceId = await _repository.getMainBalanceId(profile.uuid);
+    if (getJson == null || postJson == null || balanceId == null) return;
+
+    try {
+      final dashboard = await getJson('/api/v1/dashboard/');
+      final months = (dashboard['months'] as List? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .toList(growable: false);
+      final targetMonth = mainBalanceMonthFor(months, balanceId: balanceId);
+      if (targetMonth == null) {
+        throw StateError('The selected Main Balance has no budget month.');
+      }
+      final year = targetMonth['year'] as int;
+      final month = targetMonth['month'] as int;
+      final lastDay = DateTime(year, month + 1, 0).day;
+      final now = DateTime.now();
+      final importDate = DateTime(
+        year,
+        month,
+        now.day.clamp(1, lastDay).toInt(),
+      );
+      final frequency = await _repository.getAutoSyncFrequencyDays(
+        profile.uuid,
+      );
+      final transactions = await _repository.getTransactionsForProfile(
+        profile.uuid,
+      );
+      final response = await postJson('/api/v1/guest/import/', {
+        'installationUuid': await _repository.getOrCreateInstallationUuid(),
+        'imports': [
+          {
+            'action': 'create_new',
+            'targetBudgetMonthId': targetMonth['id'],
+            'importDate': formatDateIso(importDate),
+            'profile': {
+              'uuid': profile.uuid,
+              'name': profile.name,
+              'openingBalance': profile.openingBalance,
+              'syncPeriodDays': frequency,
+              'createdAt': profile.createdAt.toUtc().toIso8601String(),
+              'updatedAt': profile.updatedAt.toUtc().toIso8601String(),
+            },
+            'transactions': transactions
+                .map(
+                  (tx) => {
+                    'uuid': tx.uuid,
+                    'type': tx.type,
+                    'amount': tx.amount,
+                    'note': tx.note,
+                    'transactionDate': formatDateIso(tx.transactionDate),
+                    'createdAt': tx.createdAt.toUtc().toIso8601String(),
+                    'updatedAt': tx.updatedAt.toUtc().toIso8601String(),
+                  },
+                )
+                .toList(growable: false),
+          },
+        ],
+      });
+      final result = (response['results'] as List? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .where((item) => item['profileUuid'] == profile.uuid)
+          .firstOrNull;
+      if (result?['ok'] != true) {
+        throw StateError(
+          result?['error']?.toString() ??
+              'The profile could not be imported to Daily Expense.',
+        );
+      }
+      final transactionUuids =
+          (result!['importedTransactionUuids'] as List? ?? [])
+              .map((value) => value.toString())
+              .toList(growable: false);
+      await _repository.markImported(
+        profileUuid: profile.uuid,
+        transactionUuids: transactionUuids,
+        username: widget.username ?? '',
+      );
+      await _repository.setLastAutoImportAt(profile.uuid, DateTime.now());
+    } catch (error) {
+      await _repository.setAutoSyncDate(profile.uuid, DateTime.now());
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Profile saved locally, but its Daily Expense import failed: $error',
+            ),
+          ),
+        );
+      }
     }
   }
 
@@ -141,10 +242,12 @@ class _GuestProfileListScreenState extends State<GuestProfileListScreen>
           repository: _repository,
           syncService: _syncService,
           existingProfile: profile,
+          getJson: widget.getJson,
         ),
       ),
     );
     if (updated != null) {
+      await _importCreatedProfile(updated);
       await _loadProfiles();
     }
   }

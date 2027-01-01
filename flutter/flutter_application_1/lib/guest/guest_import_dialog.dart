@@ -118,9 +118,13 @@ class _GuestImportDialogState extends State<GuestImportDialog> {
       for (final s in summaries) {
         // Safe default: never auto-merge on matching name.
         _actions[s.profile.uuid] = 'create_new';
-        final selectedMonth = _existingMonths.isEmpty
-            ? null
-            : _existingMonths.first;
+        final preferredBalanceId = await widget.repository.getMainBalanceId(
+          s.profile.uuid,
+        );
+        final selectedMonth = mainBalanceMonthFor(
+          _existingMonths,
+          balanceId: preferredBalanceId,
+        );
         _mergeTargets[s.profile.uuid] = selectedMonth?['id'] as int?;
         _importDates[s.profile.uuid] = _dateForMonth(selectedMonth);
       }
@@ -200,6 +204,14 @@ class _GuestImportDialogState extends State<GuestImportDialog> {
             profileUuid: profUuid,
             transactionUuids: txUuids,
             username: widget.username,
+          );
+          final selectedMonth = _existingMonths
+              .where((month) => month['id'] == _mergeTargets[profUuid])
+              .firstOrNull;
+          final balanceId = selectedMonth?['balanceId'];
+          await widget.repository.setMainBalanceId(
+            profUuid,
+            balanceId is int ? balanceId : null,
           );
           await widget.repository.setLastAutoImportAt(profUuid, DateTime.now());
         }
@@ -352,7 +364,7 @@ class _GuestImportDialogState extends State<GuestImportDialog> {
                     (month) => DropdownMenuItem<int>(
                       value: month['id'] as int,
                       child: Text(
-                        '${month['name']} (${month['monthLabel']})',
+                        '${month['balanceName'] ?? month['name']} (${month['monthLabel']})',
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),

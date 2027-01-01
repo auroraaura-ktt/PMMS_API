@@ -15,11 +15,13 @@ class GuestCreateProfileScreen extends StatefulWidget {
     required this.repository,
     this.syncService,
     this.existingProfile,
+    this.getJson,
   });
 
   final GuestRepository repository;
   final GuestSyncService? syncService;
   final GuestProfile? existingProfile;
+  final GuestGetJson? getJson;
 
   @override
   State<GuestCreateProfileScreen> createState() =>
@@ -33,7 +35,12 @@ class _GuestCreateProfileScreenState extends State<GuestCreateProfileScreen> {
   bool _saving = false;
   String? _error;
   int _autoSyncFrequencyDays = 5;
-  DateTime _autoSyncDate = dateOnly(DateTime.now().add(const Duration(days: 5)));
+  DateTime _autoSyncDate = dateOnly(
+    DateTime.now().add(const Duration(days: 5)),
+  );
+  List<Map<String, dynamic>> _mainBalances = const [];
+  int? _selectedMainBalanceId;
+  String? _mainBalanceLoadError;
 
   bool get _isEditing => widget.existingProfile != null;
 
@@ -49,6 +56,9 @@ class _GuestCreateProfileScreenState extends State<GuestCreateProfileScreen> {
     );
     final existing = widget.existingProfile;
     if (existing != null) {
+      widget.repository.getMainBalanceId(existing.uuid).then((balanceId) {
+        if (mounted) setState(() => _selectedMainBalanceId = balanceId);
+      });
       widget.repository.getAutoSyncFrequencyDays(existing.uuid).then((days) {
         if (mounted) setState(() => _autoSyncFrequencyDays = days);
       });
@@ -57,6 +67,43 @@ class _GuestCreateProfileScreenState extends State<GuestCreateProfileScreen> {
           setState(() => _autoSyncDate = dateOnly(savedDate));
         }
       });
+    }
+    final loadBalances = widget.getJson;
+    if (loadBalances != null) {
+      unawaited(_loadMainBalances(loadBalances));
+    }
+  }
+
+  Future<void> _loadMainBalances(GuestGetJson getJson) async {
+    try {
+      final response = await getJson('/api/v1/dashboard/');
+      final months = (response['months'] as List? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .toList(growable: false);
+      final availableBalanceIds = months
+          .map((month) => month['balanceId'])
+          .whereType<int>()
+          .toSet();
+      final balances = (response['balances'] as List? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .where((balance) => availableBalanceIds.contains(balance['id']))
+          .toList(growable: false);
+      final existingUuid = widget.existingProfile?.uuid;
+      final savedBalanceId = existingUuid == null
+          ? null
+          : await widget.repository.getMainBalanceId(existingUuid);
+      if (!mounted) return;
+      setState(() {
+        _mainBalances = balances;
+        _selectedMainBalanceId =
+            balances.any((balance) => balance['id'] == savedBalanceId)
+            ? savedBalanceId
+            : null;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() => _mainBalanceLoadError = error.toString());
+      }
     }
   }
 
@@ -103,6 +150,10 @@ class _GuestCreateProfileScreenState extends State<GuestCreateProfileScreen> {
         _autoSyncFrequencyDays,
       );
       await widget.repository.setAutoSyncDate(saved.uuid, _autoSyncDate);
+      await widget.repository.setMainBalanceId(
+        saved.uuid,
+        _selectedMainBalanceId,
+      );
 
       // Save locally first; sync runs asynchronously without blocking offline use.
       final sync = widget.syncService;
@@ -223,6 +274,51 @@ class _GuestCreateProfileScreenState extends State<GuestCreateProfileScreen> {
                               },
                             ),
                             const SizedBox(height: 16),
+                            if (widget.getJson != null) ...[
+                              DropdownButtonFormField<int>(
+                                initialValue: _selectedMainBalanceId,
+                                decoration: const InputDecoration(
+                                  labelText: 'Main Balance',
+                                  helperText: 'The selected wallet receives this profile’s live Daily Expense total.',
+                                  prefixIcon: Icon(
+                                    Icons.account_balance_outlined,
+                                  ),
+                                ),
+                                items: _mainBalances
+                                    .map(
+                                      (balance) => DropdownMenuItem<int>(
+                                        value: balance['id'] as int,
+                                        child: Text(
+                                          balance['name']?.toString() ??
+                                              'Main Balance',
+                                        ),
+                                      ),
+                                    )
+                                    .toList(growable: false),
+                                onChanged: (value) => setState(
+                                  () => _selectedMainBalanceId = value,
+                                ),
+                                validator: (value) =>
+                                    _mainBalances.isNotEmpty && value == null
+                                    ? 'Choose a Main Balance.'
+                                    : null,
+                              ),
+                              if (_mainBalances.isEmpty) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  _mainBalanceLoadError == null
+                                      ? 'Create a Main Balance with a monthly budget before importing this profile.'
+                                      : 'Main Balances could not be loaded. The profile can still be saved offline and imported later.',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 16),
+                            ],
                             DropdownButtonFormField<int>(
                               initialValue: _autoSyncFrequencyDays,
                               decoration: const InputDecoration(

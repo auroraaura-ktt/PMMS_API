@@ -59,6 +59,16 @@ class QuickTrackerRequirementsTests(TestCase):
             HTTP_X_CSRFTOKEN=self._csrf(),
         )
 
+    def test_import_preview_includes_main_balance_id_for_offline_profiles(self):
+        response = self._post_json(
+            "/api/v1/guest/import/preview/",
+            {"profiles": []},
+        )
+
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        month = response.json()["existingMonths"][0]
+        self.assertEqual(month["balanceId"], self.balance.pk)
+
     def test_import_preserves_exact_name_stores_all_entries_and_supports_full_crud(self):
         exact_name = "  My Custom Wallet!  "
         imp = self._post_json(

@@ -50,6 +50,40 @@ void main() {
       },
     );
 
+    test('stores the chosen Main Balance for the next import', () async {
+      final profile = await repo.createProfile(name: 'Travel');
+      await repo.setMainBalanceId(profile.uuid, 42);
+
+      expect(await repo.getMainBalanceId(profile.uuid), 42);
+      await repo.setMainBalanceId(profile.uuid, null);
+      expect(await repo.getMainBalanceId(profile.uuid), isNull);
+    });
+
+    test('selects the current month from the chosen Main Balance', () {
+      final months = [
+        {'id': 42, 'balanceId': 7, 'year': 2026, 'month': 11},
+        {'id': 43, 'balanceId': 7, 'year': 2026, 'month': 12},
+        {'id': 44, 'balanceId': 8, 'year': 2026, 'month': 12},
+      ];
+
+      expect(
+        mainBalanceMonthFor(
+          months,
+          balanceId: 7,
+          now: DateTime(2026, 12, 12),
+        )?['id'],
+        43,
+      );
+      expect(
+        mainBalanceMonthFor(
+          months,
+          balanceId: 8,
+          now: DateTime(2026, 12, 12),
+        )?['id'],
+        44,
+      );
+    });
+
     test('records multiple same-day transactions, calculates balance, allows negative, edit & delete', () async {
       final profile = await repo.createProfile(
         name: 'Shop',

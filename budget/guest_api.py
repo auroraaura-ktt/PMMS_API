@@ -582,6 +582,7 @@ def guest_import_preview(request):
                     "month": m.month,
                     "monthLabel": m.month_label,
                     "balanceName": m.balance.name if m.balance else None,
+                    "balanceId": m.balance_id,
                 }
                 for m in existing_months
             ],

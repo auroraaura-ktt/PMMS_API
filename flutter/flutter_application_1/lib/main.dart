@@ -805,23 +805,23 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
           .toList(growable: false);
       if (months.isEmpty) return;
       final now = DateTime.now();
-      final currentMonth = months.where((month) {
-        return month['year'] == now.year && month['month'] == now.month;
-      }).firstOrNull;
-      final targetMonth = currentMonth ?? months.first;
-      final monthYear = targetMonth['year'] as int;
-      final monthNumber = targetMonth['month'] as int;
-      final lastDay = DateTime(monthYear, monthNumber + 1, 0).day;
-      final importDate = DateTime(
-        monthYear,
-        monthNumber,
-        now.day.clamp(1, lastDay).toInt(),
-      );
       final dueProfiles = <Map<String, dynamic>>[];
       final dueUuids = <String>[];
 
       for (final summary in profiles) {
         final uuid = summary.profile.uuid;
+        final balanceId = await _guestRepository.getMainBalanceId(uuid);
+        if (balanceId == null) continue;
+        final targetMonth = mainBalanceMonthFor(
+          months,
+          balanceId: balanceId,
+          now: now,
+        );
+        if (targetMonth == null) {
+          throw StateError(
+            'No budget month is available for the selected Main Balance.',
+          );
+        }
         final frequency = await _guestRepository.getAutoSyncFrequencyDays(uuid);
         final lastImport = await _guestRepository.getLastAutoImportAt(uuid);
         final scheduledDate = await _guestRepository.getAutoSyncDate(uuid);
@@ -847,7 +847,22 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
         dueProfiles.add({
           'action': 'create_new',
           'targetBudgetMonthId': targetMonth['id'],
-          'importDate': formatDateIso(importDate),
+          'importDate': formatDateIso(
+            DateTime(
+              targetMonth['year'] as int,
+              targetMonth['month'] as int,
+              now.day
+                  .clamp(
+                    1,
+                    DateTime(
+                      targetMonth['year'] as int,
+                      (targetMonth['month'] as int) + 1,
+                      0,
+                    ).day,
+                  )
+                  .toInt(),
+            ),
+          ),
           'profile': {
             'uuid': uuid,
             'name': summary.profile.name,
@@ -937,33 +952,45 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
     title: "PMMS by K's",
     themeMode: widget.themeMode,
     debugShowCheckedModeBanner: false,
+    builder: (context, child) => DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: Theme.of(context).brightness == Brightness.dark
+              ? const [Color(0xFF101A2B), Color(0xFF17283B), Color(0xFF102C31)]
+              : const [Color(0xFFE9F4FF), Color(0xFFF8FBFF), Color(0xFFE6F7F6)],
+        ),
+      ),
+      child: child ?? const SizedBox.shrink(),
+    ),
     theme: ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
-      scaffoldBackgroundColor: canvas,
+      scaffoldBackgroundColor: Colors.transparent,
       colorScheme: ColorScheme.fromSeed(
-        seedColor: teal,
+        seedColor: const Color(0xFF1678C8),
         primary: navy,
         surface: Colors.white,
       ),
       appBarTheme: const AppBarTheme(
-        backgroundColor: Colors.white,
+        backgroundColor: Color(0xD9FFFFFF),
         foregroundColor: navy,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         centerTitle: false,
       ),
       cardTheme: CardThemeData(
-        color: Colors.white,
+        color: Color(0xCFFFFFFF),
         surfaceTintColor: Colors.transparent,
-        elevation: 1,
+        elevation: 2,
         shadowColor: const Color(0x140F2747),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         margin: const EdgeInsets.symmetric(vertical: 8),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: Colors.white,
+        fillColor: const Color(0xBFFFFFFF),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
           vertical: 14,
@@ -1017,7 +1044,7 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
     darkTheme: ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
-      scaffoldBackgroundColor: const Color(0xFF111827),
+      scaffoldBackgroundColor: Colors.transparent,
       colorScheme: ColorScheme.fromSeed(
         seedColor: const Color(0xFF78A9FF),
         brightness: Brightness.dark,
@@ -1031,7 +1058,7 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
         centerTitle: false,
       ),
       cardTheme: CardThemeData(
-        color: const Color(0xFF1A2739),
+        color: const Color(0xC91A2739),
         surfaceTintColor: Colors.transparent,
         elevation: 1,
         shadowColor: Colors.black26,
@@ -1040,7 +1067,7 @@ class _PmmsAppState extends State<PmmsApp> with WidgetsBindingObserver {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: const Color(0xFF202E42),
+        fillColor: const Color(0xB3202E42),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
           vertical: 14,
@@ -1899,26 +1926,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
           .toList(growable: false);
       if (months.isEmpty) return;
       final now = DateTime.now();
-      final month =
-          months
-              .where(
-                (item) =>
-                    item['year'] == now.year && item['month'] == now.month,
-              )
-              .firstOrNull ??
-          months.first;
-      final monthYear = month['year'] as int;
-      final monthNumber = month['month'] as int;
-      final lastDay = DateTime(monthYear, monthNumber + 1, 0).day;
-      final importDate = DateTime(
-        monthYear,
-        monthNumber,
-        now.day.clamp(1, lastDay).toInt(),
-      );
       final imports = <Map<String, dynamic>>[];
       final selectedUuids = <String>{};
       for (final summary in profiles) {
         final uuid = summary.profile.uuid;
+        final balanceId = await _guestRepository.getMainBalanceId(uuid);
+        if (balanceId == null) continue;
+        final month = mainBalanceMonthFor(
+          months,
+          balanceId: balanceId,
+          now: now,
+        );
+        if (month == null) {
+          throw StateError(
+            'No budget month is available for the selected Main Balance.',
+          );
+        }
+        final monthYear = month['year'] as int;
+        final monthNumber = month['month'] as int;
+        final lastDay = DateTime(monthYear, monthNumber + 1, 0).day;
+        final importDate = DateTime(
+          monthYear,
+          monthNumber,
+          now.day.clamp(1, lastDay).toInt(),
+        );
         final frequency = await _guestRepository.getAutoSyncFrequencyDays(uuid);
         final lastImport = await _guestRepository.getLastAutoImportAt(uuid);
         final scheduledDate = await _guestRepository.getAutoSyncDate(uuid);
@@ -1992,8 +2023,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
         await _guestRepository.setLastAutoImportAt(uuid, now);
       }
       if (mounted) reload();
-    } catch (_) {
-      // Auto-sync retries on the next scheduled app check.
+    } catch (error) {
+      if (mounted) _message('Quick Tracker import failed: $error');
     }
   }
 
@@ -2157,6 +2188,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
             repository: _guestRepository,
             syncService: _guestSyncService,
             postJson: widget.api.postJson,
+            getJson: widget.api.get,
+            username: widget.user['username']?.toString(),
             onProfilesDeleted: reload,
           )
         : FutureBuilder<Map<String, dynamic>>(

@@ -2,6 +2,33 @@ import 'dart:math';
 
 import 'guest_database.dart';
 
+typedef GuestGetJson = Future<Map<String, dynamic>> Function(String path);
+
+Map<String, dynamic>? mainBalanceMonthFor(
+  List<Map<String, dynamic>> months, {
+  int? balanceId,
+  DateTime? now,
+}) {
+  final candidates = balanceId == null
+      ? months
+      : months
+            .where((month) {
+              final value = month['balanceId'];
+              final id = value is int
+                  ? value
+                  : int.tryParse(value?.toString() ?? '');
+              return id == balanceId;
+            })
+            .toList(growable: false);
+  if (candidates.isEmpty) return null;
+
+  final today = now ?? DateTime.now();
+  return candidates.where((month) {
+        return month['year'] == today.year && month['month'] == today.month;
+      }).firstOrNull ??
+      candidates.first;
+}
+
 /// Generates a RFC-4122 version 4 UUID using a cryptographically secure RNG.
 String generateUuidV4([Random? random]) {
   final rng = random ?? Random.secure();
@@ -32,9 +59,7 @@ String formatMmk(int amount, {bool showSign = false}) {
       buffer.write(',');
     }
   }
-  final prefix = isNegative
-      ? '-'
-      : (showSign && amount > 0 ? '+' : '');
+  final prefix = isNegative ? '-' : (showSign && amount > 0 ? '+' : '');
   return '$prefix$buffer MMK';
 }
 
@@ -64,7 +89,8 @@ String formatDateDisplay(DateTime date) {
   return '${date.day} ${months[date.month]} ${date.year}';
 }
 
-DateTime dateOnly(DateTime value) => DateTime(value.year, value.month, value.day);
+DateTime dateOnly(DateTime value) =>
+    DateTime(value.year, value.month, value.day);
 
 enum GuestSyncState {
   offline,
@@ -111,9 +137,15 @@ class GuestProfileSummary {
   int get remainingBalance =>
       profile.openingBalance + totalIncome - totalExpense;
 
-  GuestSyncState effectiveSyncState({required bool isSyncing, required bool isOffline}) {
+  GuestSyncState effectiveSyncState({
+    required bool isSyncing,
+    required bool isOffline,
+  }) {
     if (isSyncing) return GuestSyncState.syncing;
-    if (isOffline && (pendingCount > 0 || failedCount > 0 || profile.syncStatus != 'synced')) {
+    if (isOffline &&
+        (pendingCount > 0 ||
+            failedCount > 0 ||
+            profile.syncStatus != 'synced')) {
       return GuestSyncState.offline;
     }
     if (failedCount > 0 || profile.syncStatus == 'failed') {
@@ -127,10 +159,7 @@ class GuestProfileSummary {
 }
 
 class DailyTransactionGroup {
-  const DailyTransactionGroup({
-    required this.date,
-    required this.transactions,
-  });
+  const DailyTransactionGroup({required this.date, required this.transactions});
 
   final DateTime date;
   final List<GuestTransaction> transactions;
@@ -155,25 +184,27 @@ List<DailyTransactionGroup> groupTransactionsByDate(
     map.putIfAbsent(key, () => []).add(tx);
   }
   final keys = map.keys.toList()..sort((a, b) => b.compareTo(a));
-  return keys.map((key) {
-    final items = map[key]!
-      ..sort((a, b) {
-        final dateCmp = a.transactionDate.compareTo(b.transactionDate);
-        if (dateCmp != 0) return dateCmp;
-        final createdCmp = a.createdAt.compareTo(b.createdAt);
-        if (createdCmp != 0) return createdCmp;
-        return a.id.compareTo(b.id);
-      });
-    final parts = key.split('-');
-    return DailyTransactionGroup(
-      date: DateTime(
-        int.parse(parts[0]),
-        int.parse(parts[1]),
-        int.parse(parts[2]),
-      ),
-      transactions: items,
-    );
-  }).toList(growable: false);
+  return keys
+      .map((key) {
+        final items = map[key]!
+          ..sort((a, b) {
+            final dateCmp = a.transactionDate.compareTo(b.transactionDate);
+            if (dateCmp != 0) return dateCmp;
+            final createdCmp = a.createdAt.compareTo(b.createdAt);
+            if (createdCmp != 0) return createdCmp;
+            return a.id.compareTo(b.id);
+          });
+        final parts = key.split('-');
+        return DailyTransactionGroup(
+          date: DateTime(
+            int.parse(parts[0]),
+            int.parse(parts[1]),
+            int.parse(parts[2]),
+          ),
+          transactions: items,
+        );
+      })
+      .toList(growable: false);
 }
 
 class GuestImportPreviewItem {

@@ -11,6 +11,7 @@ class GuestRepository {
   static const _guestTokenKey = 'guest_token';
   static const _lastSyncAtKey = 'last_sync_at';
   static const _lastSyncErrorKey = 'last_sync_error';
+  static String _mainBalanceKey(String uuid) => 'quick_tracker_balance_$uuid';
   static String _autoFrequencyKey(String uuid) =>
       'quick_tracker_frequency_$uuid';
   static String _autoSyncDateKey(String uuid) =>
@@ -83,6 +84,25 @@ class GuestRepository {
       );
     }
     await writeMetadata(_autoFrequencyKey(profileUuid), days.toString());
+  }
+
+  Future<int?> getMainBalanceId(String profileUuid) async {
+    final value = await readMetadata(_mainBalanceKey(profileUuid));
+    return int.tryParse(value ?? '');
+  }
+
+  Future<void> setMainBalanceId(String profileUuid, int? balanceId) async {
+    final key = _mainBalanceKey(profileUuid);
+    if (balanceId == null) {
+      await (database.delete(
+        database.guestMetadata,
+      )..where((row) => row.key.equals(key))).go();
+      return;
+    }
+    if (balanceId <= 0) {
+      throw ArgumentError('Main Balance identifier must be positive.');
+    }
+    await writeMetadata(key, balanceId.toString());
   }
 
   Future<DateTime?> getAutoSyncDate(String profileUuid) async {
@@ -188,7 +208,8 @@ class GuestRepository {
             (row) =>
                 row.key.equals(_autoFrequencyKey(uuid)) |
                 row.key.equals(_autoSyncDateKey(uuid)) |
-                row.key.equals(_autoImportAtKey(uuid)),
+                row.key.equals(_autoImportAtKey(uuid)) |
+                row.key.equals(_mainBalanceKey(uuid)),
           ))
           .go();
     });
@@ -214,7 +235,8 @@ class GuestRepository {
               (row) =>
                   row.key.equals(_autoFrequencyKey(uuid)) |
                   row.key.equals(_autoSyncDateKey(uuid)) |
-                  row.key.equals(_autoImportAtKey(uuid)),
+                  row.key.equals(_autoImportAtKey(uuid)) |
+                  row.key.equals(_mainBalanceKey(uuid)),
             ))
             .go();
       }
